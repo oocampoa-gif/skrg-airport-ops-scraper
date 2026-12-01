@@ -39,9 +39,7 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures" / "opensky_states_sample.
 
 def _config() -> Config:
     return Config(
-        airport=AirportConfig(
-            icao="SKRG", lat=6.1645, lon=-75.4231, elevation_m=2142.0
-        ),
+        airport=AirportConfig(icao="SKRG", lat=6.1645, lon=-75.4231, elevation_m=2142.0),
         bounding_box=BoundingBox(lamin=5.95, lamax=6.40, lomin=-75.65, lomax=-75.20),
         runway=RunwayConfig(
             name="01/19",
@@ -96,9 +94,7 @@ def _departure_trajectory(icao24: str, start_ts: int) -> list[StateVector]:
         _state(icao24, start_ts, on_ground=True, velocity=0.0),
         _state(icao24, start_ts + 30, on_ground=True, velocity=5.0),  # movement start
         _state(icao24, start_ts + 120, on_ground=True, velocity=9.0),  # taxiing
-        _state(
-            icao24, start_ts + 200, on_ground=False, velocity=75.0, vertical_rate=8.0
-        ),
+        _state(icao24, start_ts + 200, on_ground=False, velocity=75.0, vertical_rate=8.0),
     ]
 
 
@@ -120,12 +116,8 @@ def test_detect_arrival_with_touchdown() -> None:
     start = 2_000_000
     states = [
         _state(icao24, start, on_ground=False, velocity=90.0, lat=6.18, lon=-75.42),
-        _state(
-            icao24, start + 40, on_ground=False, velocity=70.0, lat=6.175, lon=-75.419
-        ),
-        _state(
-            icao24, start + 80, on_ground=True, velocity=40.0, lat=6.1745, lon=-75.4182
-        ),
+        _state(icao24, start + 40, on_ground=False, velocity=70.0, lat=6.175, lon=-75.419),
+        _state(icao24, start + 80, on_ground=True, velocity=40.0, lat=6.1745, lon=-75.4182),
     ]
     ops = detect_operations(states, _config())
 

@@ -1,0 +1,41 @@
+{
+  "_comment": "Offline sample of SKRG flight delays so the pipeline runs with no network. Each entry mirrors skrg_ops.storage.DelayRecord: flight_id, scheduled_ts and actual_ts (epoch seconds, may be null), delay_minutes, source, status, and op_type (departure/arrival). delay_minutes is (actual_ts - scheduled_ts) / 60 rounded, provided directly so no computation is required to load the fixture.",
+  "delays": [
+    {
+      "flight_id": "AVA9123",
+      "scheduled_ts": 1700000000,
+      "actual_ts": 1700000900,
+      "delay_minutes": 15.0,
+      "source": "sample",
+      "status": "departed",
+      "op_type": "departure"
+    },
+    {
+      "flight_id": "LAN4456",
+      "scheduled_ts": 1700003600,
+      "actual_ts": 1700003600,
+      "delay_minutes": 0.0,
+      "source": "sample",
+      "status": "on_time",
+      "op_type": "arrival"
+    },
+    {
+      "flight_id": "VVC7789",
+      "scheduled_ts": 1700007200,
+      "actual_ts": 1700009000,
+      "delay_minutes": 30.0,
+      "source": "sample",
+      "status": "delayed",
+      "op_type": "arrival"
+    },
+    {
+      "flight_id": "AWE0010",
+      "scheduled_ts": 1700010800,
+      "actual_ts": null,
+      "delay_minutes": null,
+      "source": "sample",
+      "status": "cancelled",
+      "op_type": "departure"
+    }
+  ]
+}

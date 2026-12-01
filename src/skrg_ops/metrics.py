@@ -147,9 +147,7 @@ def _nearest_runway_end(state: StateVector, config: Config) -> str | None:
     best_name: str | None = None
     best_distance = float("inf")
     for name, threshold in config.runway.thresholds.items():
-        distance = haversine(
-            state.latitude, state.longitude, threshold.lat, threshold.lon
-        )
+        distance = haversine(state.latitude, state.longitude, threshold.lat, threshold.lon)
         if distance < best_distance:
             best_distance = distance
             best_name = name
@@ -203,11 +201,7 @@ def _detect_departure(
     if movement_start_ts is None and takeoff_ts is None:
         return None
 
-    runway = (
-        _nearest_runway_end(takeoff_state, config)
-        if takeoff_state is not None
-        else None
-    )
+    runway = _nearest_runway_end(takeoff_state, config) if takeoff_state is not None else None
     taxi_out = taxi_out_seconds(movement_start_ts, takeoff_ts)
     return Operation(
         icao24=samples[0].icao24,
@@ -238,11 +232,7 @@ def _detect_arrival(
     if touchdown_ts is None:
         return None
 
-    runway = (
-        _nearest_runway_end(touchdown_state, config)
-        if touchdown_state is not None
-        else None
-    )
+    runway = _nearest_runway_end(touchdown_state, config) if touchdown_state is not None else None
     return Operation(
         icao24=samples[0].icao24,
         callsign=samples[0].callsign,
@@ -297,9 +287,7 @@ def _event_sort_key(ts: int | None) -> tuple[int, int]:
     return (0, ts)
 
 
-def taxi_out_seconds(
-    movement_start_ts: int | None, takeoff_ts: int | None
-) -> float | None:
+def taxi_out_seconds(movement_start_ts: int | None, takeoff_ts: int | None) -> float | None:
     """Return taxi-out seconds (``takeoff_ts - movement_start_ts``).
 
     Returns ``None`` when either timestamp is missing or the result would be
@@ -354,9 +342,7 @@ def temporal_separations(
     return separations
 
 
-def is_separation_violation(
-    separation: Separation, min_temporal_seconds: float
-) -> bool:
+def is_separation_violation(separation: Separation, min_temporal_seconds: float) -> bool:
     """Return ``True`` when *separation* is below the configured minimum."""
     return separation.delta_seconds < min_temporal_seconds
 
@@ -467,6 +453,4 @@ def geometric_separation(state_a: StateVector, state_b: StateVector) -> float | 
         or state_b.longitude is None
     ):
         return None
-    return haversine(
-        state_a.latitude, state_a.longitude, state_b.latitude, state_b.longitude
-    )
+    return haversine(state_a.latitude, state_a.longitude, state_b.latitude, state_b.longitude)

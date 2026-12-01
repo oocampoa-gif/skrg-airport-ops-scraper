@@ -63,6 +63,7 @@ class DelayRecord:
     delay_minutes: float | None
     source: str
     status: str | None
+    op_type: str | None = None
 
 
 _SCHEMA = """
@@ -113,7 +114,8 @@ CREATE TABLE IF NOT EXISTS delays (
     actual_ts INTEGER,
     delay_minutes REAL,
     source TEXT NOT NULL,
-    status TEXT
+    status TEXT,
+    op_type TEXT
 );
 """
 
@@ -228,14 +230,22 @@ class Storage:
     def insert_delays(self, delays: Iterable[DelayRecord]) -> int:
         """Insert delay records; return the row count."""
         rows = [
-            (d.flight_id, d.scheduled_ts, d.actual_ts, d.delay_minutes, d.source, d.status)
+            (
+                d.flight_id,
+                d.scheduled_ts,
+                d.actual_ts,
+                d.delay_minutes,
+                d.source,
+                d.status,
+                d.op_type,
+            )
             for d in delays
         ]
         self.connection.executemany(
             """
             INSERT INTO delays (
-                flight_id, scheduled_ts, actual_ts, delay_minutes, source, status
-            ) VALUES (?, ?, ?, ?, ?, ?)
+                flight_id, scheduled_ts, actual_ts, delay_minutes, source, status, op_type
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             rows,
         )
