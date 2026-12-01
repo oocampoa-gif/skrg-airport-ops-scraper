@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 
@@ -52,6 +53,51 @@ def test_demo_runs_offline_and_creates_outputs(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "demo" in out.lower()
     assert "SQLite database" in out
+
+
+def test_demo_detects_multiple_operations_and_nonzero_utilization(tmp_path, monkeypatch):
+    """Regression guard: the demo must exercise real trajectories, not a single
+    snapshot. It must detect more than one operation and report a non-zero
+    runway utilization that differs between the 1- and 2-runway scenarios."""
+    import sqlite3
+
+    monkeypatch.chdir(tmp_path)
+    _copy_config(tmp_path)
+
+    assert cli.main(["demo"]) == 0
+
+    connection = sqlite3.connect(str(tmp_path / "data" / "skrg_ops.db"))
+    try:
+        op_count = connection.execute("SELECT COUNT(*) FROM operations").fetchone()[0]
+        sep_count = connection.execute("SELECT COUNT(*) FROM separations").fetchone()[0]
+        taxi_count = connection.execute(
+            "SELECT COUNT(*) FROM operations WHERE taxi_out_s IS NOT NULL"
+        ).fetchone()[0]
+    finally:
+        connection.close()
+
+    assert op_count > 1, "demo must detect more than one operation"
+    assert sep_count >= 1, "demo must produce at least one temporal separation"
+    assert taxi_count >= 1, "departures must carry a non-null taxi-out time"
+
+
+def test_demo_utilization_differs_between_scenarios(tmp_path, monkeypatch, capsys):
+    """The 1-vs-2 runway utilization printed by the demo must both be non-zero
+    and differ, so the simulation comparison is meaningful."""
+    monkeypatch.chdir(tmp_path)
+    _copy_config(tmp_path)
+
+    assert cli.main(["demo"]) == 0
+    out = capsys.readouterr().out
+
+    one_runway = re.search(r"1 runway\(s\): occupied ([\d.]+)%", out)
+    two_runway = re.search(r"2 runway\(s\): occupied ([\d.]+)%", out)
+    assert one_runway is not None and two_runway is not None
+    one_pct = float(one_runway.group(1))
+    two_pct = float(two_runway.group(1))
+    assert one_pct > 0.0, "1-runway utilization must be non-zero"
+    assert two_pct > 0.0, "2-runway utilization must be non-zero"
+    assert one_pct != two_pct, "utilization must differ between 1 and 2 runways"
 
 
 def test_demo_populates_expected_tables(tmp_path, monkeypatch):

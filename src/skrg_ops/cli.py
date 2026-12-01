@@ -31,6 +31,8 @@ from .config import Config, load_config
 from .delays import DelaySourceError, OpenSkyDerivedDelaySource, SampleDelaySource, get_delay_source
 from .geometry import distances_from_config
 from .metrics import (
+    ARRIVAL,
+    DEPARTURE,
     UtilizationScenario,
     detect_operations,
     runway_utilization,
@@ -46,10 +48,14 @@ class MetricsSummary:
     """Result of a metrics run, used to print a short human-readable summary."""
 
     operations: int
+    departures: int
+    arrivals: int
     separations: int
     wait_times: int
     window_seconds: float
     utilization: dict[int, UtilizationScenario]
+    sample_taxi_out_s: float | None = None
+    min_separation_s: float | None = None
     exports: list[str] = field(default_factory=list)
 
 
@@ -57,9 +63,19 @@ DEFAULT_CONFIG_PATH = "config.yaml"
 DEFAULT_DB_PATH = "data/skrg_ops.db"
 DEFAULT_EXPORT_DIR = "data"
 
-# Committed OpenSky fixture used by the offline demo.
+# Committed OpenSky single-snapshot fixture (one sample per aircraft). Used by
+# `derive-metrics --from-fixture` as a stand-in for stored live snapshots.
 _OPENSKY_FIXTURE = (
     Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "opensky_states_sample.json"
+)
+
+# Committed synthetic multi-sample trajectory fixture used by the offline demo.
+# A single OpenSky snapshot has only one sample per aircraft and so cannot show
+# the on_ground transitions that operation detection needs; this fixture carries
+# time-ordered trajectories that produce real departures, arrivals, taxi-out,
+# separations, and non-zero runway utilization. See its "_comment".
+_DEMO_TRACK_FIXTURE = (
+    Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "opensky_demo_track.json"
 )
 
 
@@ -142,24 +158,45 @@ def _run_metrics(
             store.export_csv(table, out_path)
             exports.append(str(out_path))
 
+    departures = sum(1 for op in operations if op.op_type == DEPARTURE)
+    arrivals = sum(1 for op in operations if op.op_type == ARRIVAL)
+    taxi_values = [op.taxi_out_s for op in operations if op.taxi_out_s is not None]
+    sample_taxi_out = taxi_values[0] if taxi_values else None
+    min_separation = min((s.delta_seconds for s in separations), default=None)
+
     return MetricsSummary(
         operations=len(operations),
+        departures=departures,
+        arrivals=arrivals,
         separations=len(separations),
         wait_times=len(waits),
         window_seconds=window,
         utilization=utilization,
+        sample_taxi_out_s=sample_taxi_out,
+        min_separation_s=min_separation,
         exports=exports,
     )
 
 
 def _print_metrics_summary(summary: MetricsSummary) -> None:
     print(
-        f"Detected {summary.operations} operation(s) over a "
+        f"Detected {summary.operations} operation(s) "
+        f"({summary.departures} departure(s), {summary.arrivals} arrival(s)) over a "
         f"{summary.window_seconds:.0f}s window."
     )
-    print(
-        f"Temporal separations: {summary.separations}; " f"wait-time records: {summary.wait_times}."
-    )
+    if summary.sample_taxi_out_s is not None:
+        print(f"  Sample taxi-out time: {summary.sample_taxi_out_s:.0f}s.")
+    if summary.min_separation_s is not None:
+        print(
+            f"Temporal separations: {summary.separations} "
+            f"(minimum gap {summary.min_separation_s:.0f}s); "
+            f"wait-time records: {summary.wait_times}."
+        )
+    else:
+        print(
+            f"Temporal separations: {summary.separations}; "
+            f"wait-time records: {summary.wait_times}."
+        )
     for runways in sorted(summary.utilization):
         scenario = summary.utilization[runways]
         print(
@@ -256,13 +293,13 @@ def cmd_demo(args: argparse.Namespace) -> int:
     for key in sorted(distances):
         print(f"  {key}: {distances[key]:.1f}")
 
-    states = _load_fixture_states(_OPENSKY_FIXTURE)
+    states = _load_fixture_states(_DEMO_TRACK_FIXTURE)
     state_window = int(time.time())
     with Storage(db_path) as store:
         store.create_schema()
         stored = store.insert_state_vectors(states, ingest_ts=state_window)
         store.export_csv("state_vectors", Path(export_dir) / "state_vectors.csv")
-    print(f"Stored {stored} sample state vector(s).")
+    print(f"Stored {stored} synthetic trajectory state vector(s).")
 
     summary = _run_metrics(config, states, db_path, export_dir)
     _print_metrics_summary(summary)
