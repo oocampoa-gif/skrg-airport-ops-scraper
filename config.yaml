@@ -26,22 +26,25 @@ bounding_box:
 runway:
   name: "01/19"
   thresholds:
-    # Runway end 01 (approach from the south, heading ~010 deg).
-    # PASTE Google Maps coordinates of the 01 threshold here:
+    # Runway end 01 (south threshold, approach heading ~010 deg).
+    # Real SKRG value from the 2026 airport plan (plano/mde_2026.geojson, THR-01).
     "01":
-      lat: 6.1545      # <-- replace with the 01 threshold latitude from Google Maps
-      lon: -75.4280    # <-- replace with the 01 threshold longitude from Google Maps
-    # Runway end 19 (approach from the north, heading ~190 deg).
-    # PASTE Google Maps coordinates of the 19 threshold here:
+      lat: 6.14933     # 01 threshold latitude (plano 2026)
+      lon: -75.42310   # 01 threshold longitude (plano 2026)
+    # Runway end 19 (north threshold, approach heading ~190 deg).
+    # Real SKRG value from the 2026 airport plan (plano/mde_2026.geojson, THR-19).
     "19":
-      lat: 6.1745      # <-- replace with the 19 threshold latitude from Google Maps
-      lon: -75.4182    # <-- replace with the 19 threshold longitude from Google Maps
+      lat: 6.18033     # 19 threshold latitude (plano 2026)
+      lon: -75.42317   # 19 threshold longitude (plano 2026)
   # Aircraft gates / stands. Add one entry per gate; paste its lat/lon from
   # Google Maps. Distances from each gate to each runway end are derived.
   gates:
+    # Example gate derived from the 2026 plan: a point on the commercial apron
+    # (plano/mde_2026.geojson, APR-COM) in contact with the passenger terminal.
+    # Still an EXAMPLE stand; replace/duplicate with real gate coordinates.
     - name: "G1"       # example gate; rename / duplicate as needed
-      lat: 6.1660      # <-- replace with the gate latitude from Google Maps
-      lon: -75.4245    # <-- replace with the gate longitude from Google Maps
+      lat: 6.17106     # on the commercial apron next to the terminal (plano 2026)
+      lon: -75.42706   # on the commercial apron next to the terminal (plano 2026)
 
 # Separation minima used by the metrics and simulation.
 separation:
