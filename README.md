@@ -145,3 +145,16 @@ The package is designed to run with only the standard library so it works in a s
 - `config.yaml` is parsed by a bundled minimal YAML loader (PyYAML is optional).
 - Metric and parsing logic is validated against committed JSON fixtures of real-shaped OpenSky responses, never live calls.
 - Live collection commands (`collect-opensky`, `collect-delays --source flightaware`) still run, but when the network is unavailable they print an actionable message and exit non-zero rather than crashing. Run them on a networked host for real data.
+
+## Offline plan viewer (`skrg_plano`)
+
+A second, independent subproject renders the 2026 airport plan (`plano/mde_2026.geojson` + `docs/ficha_tecnica_2026.md`) as a single self-contained static HTML file. It opens fully offline: inline SVG map, inline CSS and inline vanilla JavaScript, with no CDN, no map tiles and no external `src`/`href`.
+
+Generate and open the viewer:
+
+```bash
+PYTHONPATH=src python3 -m skrg_plano build          # writes dist/visor/index.html
+xdg-open dist/visor/index.html                       # or open it in any browser
+```
+
+The output path defaults to `dist/visor/index.html` (override with `--out`). `dist/` is gitignored, so the generated HTML is **not** committed; regenerate it with the command above. The viewer shows toggleable capas (`lado_aire`, `lado_tierra`, `obras_2026` on by default; `plan_maestro` off), obras in a red hatch, `plan_maestro` as a dashed purple overlay, a click-to-inspect detail panel, an indicators panel sourced from the ficha, and a legend, scale bar, north arrow and the cut-off date. Full documentation lands in a later feature.
