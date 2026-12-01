@@ -1,0 +1,56 @@
+{
+  "version": 0.6,
+  "generator": "Overpass API 0.7.62 (sample fixture, not a live response)",
+  "osm3s": {
+    "timestamp_osm_base": "2026-11-30T00:00:00Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+    {
+      "type": "way",
+      "id": 100000001,
+      "bounds": {"minlat": 6.1502, "minlon": -75.4249, "maxlat": 6.1800, "maxlon": -75.4245},
+      "tags": {"aeroway": "taxiway", "ref": "A", "surface": "asphalt"},
+      "geometry": [
+        {"lat": 6.150240, "lon": -75.424726},
+        {"lat": 6.160000, "lon": -75.424680},
+        {"lat": 6.170000, "lon": -75.424660},
+        {"lat": 6.179970, "lon": -75.424726}
+      ]
+    },
+    {
+      "type": "way",
+      "id": 100000002,
+      "bounds": {"minlat": 6.1660, "minlon": -75.4295, "maxlat": 6.1765, "maxlon": -75.4253},
+      "tags": {"aeroway": "apron", "surface": "concrete"},
+      "geometry": [
+        {"lat": 6.166000, "lon": -75.425259},
+        {"lat": 6.176500, "lon": -75.425259},
+        {"lat": 6.176500, "lon": -75.429000},
+        {"lat": 6.169556, "lon": -75.429380},
+        {"lat": 6.166000, "lon": -75.429500},
+        {"lat": 6.166000, "lon": -75.425259}
+      ]
+    },
+    {
+      "type": "way",
+      "id": 100000003,
+      "bounds": {"minlat": 6.1605, "minlon": -75.4290, "maxlat": 6.1650, "maxlon": -75.4253},
+      "tags": {"aeroway": "hangar", "building": "yes"},
+      "geometry": [
+        {"lat": 6.160500, "lon": -75.429000},
+        {"lat": 6.160500, "lon": -75.425259},
+        {"lat": 6.165000, "lon": -75.425259},
+        {"lat": 6.165000, "lon": -75.429000},
+        {"lat": 6.160500, "lon": -75.429000}
+      ]
+    },
+    {
+      "type": "node",
+      "id": 200000001,
+      "lat": 6.170000,
+      "lon": -75.423100,
+      "tags": {"aeroway": "windsock"}
+    }
+  ]
+}

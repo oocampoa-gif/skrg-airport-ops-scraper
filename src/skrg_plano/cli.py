@@ -16,12 +16,21 @@ from pathlib import Path
 
 from . import __version__
 from .ficha import load_indicators
+from .osm import (
+    SKRG_BBOX,
+    OverpassError,
+    fetch_overpass,
+    format_changelog,
+    merge_osm,
+    parse_overpass_elements,
+)
 from .render import render_viewer
 from .schema import load_plan
 
 DEFAULT_GEOJSON_PATH = "plano/mde_2026.geojson"
 DEFAULT_FICHA_PATH = "docs/ficha_tecnica_2026.md"
 DEFAULT_OUTPUT = "dist/visor/index.html"
+DEFAULT_CAMBIOS_PATH = "docs/cambios_geometria.md"
 
 
 def _print_summary(counts: Counter[str], title: str) -> None:
@@ -64,6 +73,65 @@ def cmd_build(args: argparse.Namespace) -> int:
     return 0
 
 
+_CAMBIOS_HEADER = """# Cambios de geometría (refinamiento OSM/Overpass, R7)
+
+> El refinamiento en vivo **requiere red**: descarga `aeroway=runway|taxiway|`
+> `apron|terminal|hangar` de la Overpass API
+> (`https://overpass-api.de/api/interpreter`) para la bbox de SKRG
+> (south=6.140, west=-75.440, north=6.190, east=-75.410).
+>
+> Este sandbox **no tiene red**. La ruta de descarga en vivo está implementada
+> contra la Overpass API real (`skrg_plano.osm.fetch_overpass`), pero la lógica
+> de parseo y fusión (`parse_overpass_elements` + `merge_osm`) se valida
+> **offline** contra el fixture `tests/fixtures/overpass_skrg_sample.json`.
+>
+> Solo se reemplazan features de confianza `media` o `baja`. Nunca se alteran
+> los umbrales (`THR-01`, `THR-19`), el eje de pista (`RWY-AXIS`), la traza GPX
+> (`REF-GPX`) ni ninguna feature de confianza `alta`.
+
+## Entradas de cambios aplicados
+"""
+
+
+def _append_cambios(path: Path, lines: list[str]) -> None:
+    """Append changelog *lines* to the cambios file, creating it if absent."""
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_CAMBIOS_HEADER, encoding="utf-8")
+    existing = path.read_text(encoding="utf-8")
+    body = "\n".join(lines)
+    if not existing.endswith("\n"):
+        existing += "\n"
+    path.write_text(f"{existing}{body}\n", encoding="utf-8")
+
+
+def cmd_refine_osm(args: argparse.Namespace) -> int:
+    try:
+        plan = load_plan(args.geojson)
+    except (OSError, ValueError) as exc:
+        print(f"Refinement failed: {exc}")
+        return 1
+
+    try:
+        payload = fetch_overpass(SKRG_BBOX)
+    except OverpassError as exc:
+        print(f"OSM refinement unavailable: {exc}")
+        return 1
+
+    elements = parse_overpass_elements(payload)
+    _updated, changes = merge_osm(plan, elements)
+    if not changes:
+        print("No media/baja feature matched an OSM element; nothing to refine.")
+        return 0
+
+    _append_cambios(Path(args.cambios), format_changelog(changes))
+    print(
+        f"Refined {len(changes)} feature(s) from OSM; "
+        f"logged to {args.cambios}."
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="skrg-plano",
@@ -98,6 +166,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="path for the generated HTML (default: dist/visor/index.html)",
     )
     build.set_defaults(func=cmd_build)
+
+    refine = subparsers.add_parser(
+        "refine-osm",
+        help="refine media/baja geometry from OpenStreetMap (needs network)",
+    )
+    refine.add_argument(
+        "--geojson", default=DEFAULT_GEOJSON_PATH, help="path to the plan GeoJSON"
+    )
+    refine.add_argument(
+        "--cambios",
+        default=DEFAULT_CAMBIOS_PATH,
+        help="path to the changelog markdown (default: docs/cambios_geometria.md)",
+    )
+    refine.set_defaults(func=cmd_refine_osm)
 
     return parser
 
