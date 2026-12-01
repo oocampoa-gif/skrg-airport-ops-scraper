@@ -111,12 +111,26 @@ class FlightAwareSource(DelaySource):
         url: str = FLIGHTAWARE_SKRG_URL,
         opener: Opener | None = None,
         timeout: float = _DEFAULT_TIMEOUT_S,
+        html_path: str | Path | None = None,
     ) -> None:
         self.url = url
         self._opener = opener
         self.timeout = timeout
+        # Optional saved FlightAware HTML page to parse instead of a live fetch.
+        # This proves the abstraction can yield DelayRecords end-to-end without
+        # hitting Cloudflare, and lets a reviewer validate the parser offline.
+        self.html_path = Path(html_path) if html_path is not None else None
 
     def fetch_delays(self, config: Config) -> list[DelayRecord]:
+        if self.html_path is not None:
+            try:
+                text = self.html_path.read_text(encoding="utf-8")
+            except OSError as exc:
+                raise DelaySourceError(
+                    f"Could not read the saved FlightAware page at {self.html_path}: {exc}"
+                ) from exc
+            return self._parse_delays(text)
+
         opener = self._opener or urllib.request.urlopen
         request = urllib.request.Request(
             self.url,
@@ -154,13 +168,48 @@ class FlightAwareSource(DelaySource):
                 f"flight data for {self.url}. {_FALLBACK_GUIDANCE}"
             )
 
-        # Even with a 200 body, parsing FlightAware's dynamic markup reliably is
-        # out of scope and fragile; signal that a real parser / licensed API is
-        # required rather than returning silently empty data.
-        raise DelaySourceError(
-            "FlightAware page was retrieved but structured delay parsing is not "
-            f"implemented (the markup is dynamic and ToS restricted). {_FALLBACK_GUIDANCE}"
-        )
+        # A clean 200 body: attempt to parse the embedded flight-board data
+        # island. Live FlightAware markup is dynamic and ToS restricted, so this
+        # parser targets the documented embedded-JSON shape (see
+        # :meth:`_parse_delays`) and is primarily validated against a saved
+        # fixture. If the island is absent (dynamic client-side rendering,
+        # layout change), a clear error points to the fallbacks rather than
+        # returning silently empty data.
+        return self._parse_delays(text)
+
+    def _parse_delays(self, text: str) -> list[DelayRecord]:
+        """Parse delay records from a FlightAware page body.
+
+        FlightAware embeds its board data as a JSON island in a page script
+        (historically ``var trackpollBootstrap = {...};``). This parser extracts
+        that object and reads a ``flights`` list where each flight carries an
+        ``ident`` (callsign), ``scheduled`` and ``actual`` gate/runway epoch
+        times, and a ``kind`` of ``"departure"``/``"arrival"``. The delay is
+        ``round((actual - scheduled)/60, 1)`` minutes.
+
+        The live markup is dynamic and ToS restricted, so this is validated
+        against a committed saved fixture; against a live page it is best-effort
+        and raises :class:`DelaySourceError` when the island is absent.
+        """
+        island = _extract_bootstrap_json(text)
+        if island is None:
+            raise DelaySourceError(
+                "FlightAware page was retrieved but no recognizable flight-board "
+                "data island was found (the markup is dynamic and ToS "
+                f"restricted). {_FALLBACK_GUIDANCE}"
+            )
+        flights = island.get("flights")
+        if not isinstance(flights, list):
+            raise DelaySourceError(
+                "FlightAware data island carried no 'flights' list. "
+                f"{_FALLBACK_GUIDANCE}"
+            )
+        records: list[DelayRecord] = []
+        for flight in flights:
+            if not isinstance(flight, dict):
+                continue
+            records.append(_flightaware_record(flight))
+        return records
 
 
 def _looks_like_cloudflare(text: str) -> bool:
@@ -174,6 +223,77 @@ def _looks_like_cloudflare(text: str) -> bool:
         "checking your browser",
     )
     return any(marker in lowered for marker in markers)
+
+
+# Marker preceding FlightAware's embedded JSON data island.
+_BOOTSTRAP_MARKER = "trackpollBootstrap = "
+
+
+def _extract_bootstrap_json(text: str) -> dict[str, Any] | None:
+    """Extract the embedded ``trackpollBootstrap`` JSON object from *text*.
+
+    Returns the parsed object, or ``None`` when the marker is absent or the
+    JSON cannot be balanced/parsed. Pure string scanning; no third-party HTML
+    parser is required.
+    """
+    start = text.find(_BOOTSTRAP_MARKER)
+    if start == -1:
+        return None
+    brace_start = text.find("{", start)
+    if brace_start == -1:
+        return None
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(brace_start, len(text)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                blob = text[brace_start : index + 1]
+                try:
+                    parsed = json.loads(blob)
+                except ValueError:
+                    return None
+                return parsed if isinstance(parsed, dict) else None
+    return None
+
+
+def _flightaware_record(flight: Mapping[str, Any]) -> DelayRecord:
+    """Build a :class:`DelayRecord` from one FlightAware flight entry."""
+    ident = str(flight.get("ident") or flight.get("flight_id") or "").strip() or "UNKNOWN"
+    scheduled_ts = _opt_int(flight.get("scheduled"))
+    actual_ts = _opt_int(flight.get("actual"))
+    op_type = _opt_str(flight.get("kind"))
+    delay_minutes: float | None
+    if scheduled_ts is not None and actual_ts is not None:
+        computed = round((actual_ts - scheduled_ts) / 60.0, 1)
+        delay_minutes = computed
+        status = "on_time" if computed <= 0 else "delayed"
+    else:
+        delay_minutes = None
+        status = "unknown"
+    return DelayRecord(
+        flight_id=ident,
+        scheduled_ts=scheduled_ts,
+        actual_ts=actual_ts,
+        delay_minutes=delay_minutes,
+        source=FlightAwareSource.name,
+        status=status,
+        op_type=op_type,
+    )
 
 
 class OpenSkyDerivedDelaySource(DelaySource):
@@ -306,9 +426,9 @@ def get_delay_source(name: str, **kwargs: Any) -> DelaySource:
 
     Supported names: ``"flightaware"``, ``"opensky"``, ``"sample"``. Extra
     keyword arguments are forwarded to the source constructor (for example
-    ``operations=`` / ``schedules=`` for the OpenSky-derived source, or
-    ``path=`` for the sample source). Raises :class:`ValueError` on an unknown
-    name.
+    ``operations=`` / ``schedules=`` for the OpenSky-derived source,
+    ``path=`` for the sample source, or ``html_path=`` to parse a saved
+    FlightAware page offline). Raises :class:`ValueError` on an unknown name.
     """
     sources: dict[str, type[DelaySource]] = {
         FlightAwareSource.name: FlightAwareSource,

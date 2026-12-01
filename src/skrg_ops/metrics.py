@@ -9,8 +9,11 @@ trajectories.
 
 The indicators produced here feed the runway simulation:
 
-* **taxi-out time** - seconds from first movement at the stand to the takeoff
-  roll (departures only).
+* **taxi-out time** - seconds from first movement at the stand to the START of
+  the takeoff roll at the runway threshold (departures only). This matches the
+  user's definition ("desde que la aeronave empieza a moverse en el stand/puerta
+  hasta el inicio de la carrera de despegue en cabecera"): the interval ends
+  when the roll begins, NOT at liftoff, so it excludes the takeoff roll itself.
 * **temporal separation** - seconds between consecutive runway events of the
   same operation type (takeoff for departures, touchdown for arrivals).
 * **runway utilization** - fraction of an observed window the runway is busy,
@@ -18,8 +21,10 @@ The indicators produced here feed the runway simulation:
   simulation can compare 1 vs 2 runways.
 * **wait times** - seconds an operation waited beyond the minimum separation
   before its runway event.
-* **geometric separation** - great-circle distance (meters) between positions,
-  so both temporal and geometric separation are available.
+* **geometric separation** - great-circle distance (meters) between the
+  positions of consecutive same-type operations at their runway events, flagged
+  against ``config.separation.min_geometric_m``, so both temporal AND geometric
+  separation are produced as artifacts.
 
 Detection heuristics
 --------------------
@@ -30,11 +35,14 @@ groundspeed, m/s):
 * **Departure** - the aircraft is seen ``on_ground`` and roughly stationary
   (``velocity`` at/under :data:`DEFAULT_MOVEMENT_SPEED_MS`), then starts moving.
   ``movement_start`` is the first timestamp where ``velocity`` exceeds that
-  threshold while still ``on_ground``. ``takeoff`` is the first timestamp where
-  ``on_ground`` flips ``True`` -> ``False``; if that transition is never seen
-  but the aircraft reaches a clear takeoff groundspeed
-  (:data:`DEFAULT_TAKEOFF_SPEED_MS`) or a positive climb rate, that timestamp is
-  used instead.
+  threshold while still ``on_ground``. The departure runway event
+  (``takeoff_or_touchdown_ts``) is the START OF THE TAKEOFF ROLL: the first
+  ``on_ground`` sample whose groundspeed crosses
+  :data:`DEFAULT_ROLL_START_SPEED_MS` (acceleration well above any taxi speed
+  but before liftoff). If no on-ground roll-start sample is observed, the
+  detector falls back to the last on-ground sample before the
+  ``on_ground True -> False`` transition (the roll began between it and the
+  airborne sample), and finally to the airborne sample itself.
 * **Arrival** - the aircraft is seen airborne (``on_ground`` False) and then
   ``on_ground`` flips ``False`` -> ``True``; that timestamp is the touchdown.
 
@@ -56,6 +64,7 @@ from .storage import Operation, Separation
 
 __all__ = [
     "DEFAULT_MOVEMENT_SPEED_MS",
+    "DEFAULT_ROLL_START_SPEED_MS",
     "DEFAULT_TAKEOFF_SPEED_MS",
     "DEFAULT_TAKEOFF_CLIMB_MS",
     "DEFAULT_RUNWAY_OCCUPANCY_SECONDS",
@@ -70,14 +79,25 @@ __all__ = [
     "runway_utilization",
     "wait_times",
     "geometric_separation",
+    "geometric_separations",
+    "is_separation_violation",
+    "is_geometric_violation",
 ]
 
 # Groundspeed (m/s) at or below which an aircraft on the ground is treated as
 # stationary at the stand. ~1 m/s (3.6 km/h) is below any real taxi speed.
 DEFAULT_MOVEMENT_SPEED_MS = 1.0
 
-# Groundspeed (m/s) that, on the ground, indicates the takeoff roll has begun.
-# Used only as a fallback when no on_ground True->False transition is observed.
+# Groundspeed (m/s) that, while still on the ground, marks the START of the
+# takeoff roll. Normal taxi speed is well under ~15 m/s (~30 kt); 30 m/s
+# (~58 kt) is clearly past taxi and before rotation/liftoff, so the first
+# on-ground sample at or above it is the roll start ("inicio de la carrera de
+# despegue en cabecera"). This is the departure runway event.
+DEFAULT_ROLL_START_SPEED_MS = 30.0
+
+# Groundspeed (m/s) indicating a clear takeoff-roll speed. Used only as a last
+# resort when neither an on-ground roll-start sample nor an on_ground
+# True->False transition is observed.
 DEFAULT_TAKEOFF_SPEED_MS = 60.0
 
 # Climb rate (m/s) that indicates the aircraft has become airborne. Fallback
@@ -158,10 +178,20 @@ def _detect_departure(
     samples: list[StateVector],
     config: Config,
     movement_speed_ms: float,
+    roll_start_speed_ms: float,
     takeoff_speed_ms: float,
     takeoff_climb_ms: float,
 ) -> Operation | None:
-    """Detect a single departure within one aircraft's ordered *samples*."""
+    """Detect a single departure within one aircraft's ordered *samples*.
+
+    The runway event (``takeoff_or_touchdown_ts``) is the START OF THE TAKEOFF
+    ROLL, per the user's taxi-out definition, not liftoff. It is found as the
+    first on-ground sample whose groundspeed crosses *roll_start_speed_ms*. If
+    no such on-ground sample exists, the detector falls back to the last
+    on-ground sample before the airborne transition, then to the airborne
+    sample itself (or a clear takeoff groundspeed / climb when no transition is
+    seen at all).
+    """
     starts_on_ground = any(s.on_ground for s in samples[:1]) or (
         samples[0].on_ground if samples else False
     )
@@ -177,41 +207,67 @@ def _detect_departure(
             movement_start_ts = _sample_time(state)
             break
 
-    takeoff_ts: int | None = None
-    takeoff_state: StateVector | None = None
-    previous_on_ground = samples[0].on_ground
-    for state in samples[1:]:
-        if previous_on_ground and not state.on_ground:
-            takeoff_ts = _sample_time(state)
-            takeoff_state = state
-            break
-        previous_on_ground = state.on_ground
+    roll_start_ts: int | None = None
+    roll_start_state: StateVector | None = None
 
-    if takeoff_ts is None:
-        # Fallback: no on_ground transition observed; use a clear takeoff-roll
-        # groundspeed or a positive climb rate as the takeoff signal.
+    # Preferred signal: the first on-ground sample whose groundspeed has climbed
+    # to the roll-start threshold. That is the moment the takeoff roll begins.
+    for state in samples:
+        if not state.on_ground:
+            break
+        speed = state.velocity or 0.0
+        if speed >= roll_start_speed_ms:
+            roll_start_ts = _sample_time(state)
+            roll_start_state = state
+            break
+
+    if roll_start_ts is None:
+        # Fallback: no on-ground sample reached the roll-start threshold (sparse
+        # samples). Locate the on_ground True->False transition; if the last
+        # on-ground sample before it is already rolling (speed >= roll-start
+        # threshold) use that, otherwise use the airborne (liftoff) sample as
+        # the closest observable bound on the roll start.
+        previous_state = samples[0]
+        for state in samples[1:]:
+            if previous_state.on_ground and not state.on_ground:
+                if (previous_state.velocity or 0.0) >= roll_start_speed_ms:
+                    roll_start_ts = _sample_time(previous_state)
+                    roll_start_state = previous_state
+                else:
+                    roll_start_ts = _sample_time(state)
+                    roll_start_state = state
+                break
+            previous_state = state
+
+    if roll_start_ts is None:
+        # Last resort: no transition observed either; use a clear takeoff-roll
+        # groundspeed or a positive climb rate as the signal.
         for state in samples:
             speed = state.velocity or 0.0
             climb = state.vertical_rate or 0.0
             if speed >= takeoff_speed_ms or climb >= takeoff_climb_ms:
-                takeoff_ts = _sample_time(state)
-                takeoff_state = state
+                roll_start_ts = _sample_time(state)
+                roll_start_state = state
                 break
 
-    if movement_start_ts is None and takeoff_ts is None:
+    if movement_start_ts is None and roll_start_ts is None:
         return None
 
-    runway = _nearest_runway_end(takeoff_state, config) if takeoff_state is not None else None
-    taxi_out = taxi_out_seconds(movement_start_ts, takeoff_ts)
-    return Operation(
+    runway = (
+        _nearest_runway_end(roll_start_state, config) if roll_start_state is not None else None
+    )
+    taxi_out = taxi_out_seconds(movement_start_ts, roll_start_ts)
+    operation = Operation(
         icao24=samples[0].icao24,
         callsign=samples[0].callsign,
         op_type=DEPARTURE,
         movement_start_ts=movement_start_ts,
-        takeoff_or_touchdown_ts=takeoff_ts,
+        takeoff_or_touchdown_ts=roll_start_ts,
         taxi_out_s=taxi_out,
         runway=runway,
     )
+    _attach_event_position(operation, roll_start_state)
+    return operation
 
 
 def _detect_arrival(
@@ -233,7 +289,7 @@ def _detect_arrival(
         return None
 
     runway = _nearest_runway_end(touchdown_state, config) if touchdown_state is not None else None
-    return Operation(
+    operation = Operation(
         icao24=samples[0].icao24,
         callsign=samples[0].callsign,
         op_type=ARRIVAL,
@@ -242,12 +298,29 @@ def _detect_arrival(
         taxi_out_s=None,
         runway=runway,
     )
+    _attach_event_position(operation, touchdown_state)
+    return operation
+
+
+def _attach_event_position(operation: Operation, state: StateVector | None) -> None:
+    """Record the runway-event latitude/longitude on *operation* for later use.
+
+    ``storage.Operation`` is a frozen dataclass without position fields, so the
+    event coordinates are attached as private attributes (``_event_lat`` /
+    ``_event_lon``). :func:`geometric_separations` reads them to compute
+    aircraft-to-aircraft geometric separation between consecutive operations.
+    """
+    if state is None or state.latitude is None or state.longitude is None:
+        return
+    object.__setattr__(operation, "_event_lat", state.latitude)
+    object.__setattr__(operation, "_event_lon", state.longitude)
 
 
 def detect_operations(
     states: list[StateVector],
     config: Config,
     movement_speed_ms: float = DEFAULT_MOVEMENT_SPEED_MS,
+    roll_start_speed_ms: float = DEFAULT_ROLL_START_SPEED_MS,
     takeoff_speed_ms: float = DEFAULT_TAKEOFF_SPEED_MS,
     takeoff_climb_ms: float = DEFAULT_TAKEOFF_CLIMB_MS,
 ) -> list[Operation]:
@@ -267,7 +340,12 @@ def detect_operations(
         if not samples:
             continue
         departure = _detect_departure(
-            samples, config, movement_speed_ms, takeoff_speed_ms, takeoff_climb_ms
+            samples,
+            config,
+            movement_speed_ms,
+            roll_start_speed_ms,
+            takeoff_speed_ms,
+            takeoff_climb_ms,
         )
         if departure is not None:
             operations.append(departure)
@@ -343,7 +421,9 @@ def temporal_separations(
 
 
 def is_separation_violation(separation: Separation, min_temporal_seconds: float) -> bool:
-    """Return ``True`` when *separation* is below the configured minimum."""
+    """Return ``True`` when a temporal *separation* is below the configured minimum."""
+    if separation.delta_seconds is None:
+        return False
     return separation.delta_seconds < min_temporal_seconds
 
 
@@ -454,3 +534,67 @@ def geometric_separation(state_a: StateVector, state_b: StateVector) -> float | 
     ):
         return None
     return haversine(state_a.latitude, state_a.longitude, state_b.latitude, state_b.longitude)
+
+
+def geometric_separations(
+    operations: list[Operation],
+    min_geometric_m: float,
+) -> list[Separation]:
+    """Geometric separation (meters) between consecutive same-type operations.
+
+    Mirrors :func:`temporal_separations` but measures the great-circle distance
+    between the runway-event positions (takeoff-roll start or touchdown) of
+    consecutive operations of the same type, using the positions
+    :func:`detect_operations` attached to each operation. The distance is stored
+    in :attr:`~skrg_ops.storage.Separation.delta_meters` and the row is marked
+    with ``kind = "geometric"`` so it can be persisted and exported alongside
+    the temporal rows.
+
+    Operations without an attached runway-event position are skipped. A distance
+    strictly below *min_geometric_m* is a violation (see
+    :func:`is_geometric_violation`).
+    """
+    separations: list[Separation] = []
+    by_type: dict[str, list[Operation]] = defaultdict(list)
+    for op in operations:
+        if op.takeoff_or_touchdown_ts is None:
+            continue
+        if _event_position(op) is None:
+            continue
+        by_type[op.op_type].append(op)
+
+    for op_type, ops in by_type.items():
+        ordered = sorted(ops, key=lambda op: op.takeoff_or_touchdown_ts or 0)
+        for prev_op, next_op in zip(ordered, ordered[1:], strict=False):
+            prev_pos = _event_position(prev_op)
+            next_pos = _event_position(next_op)
+            if prev_pos is None or next_pos is None:
+                continue
+            distance = haversine(prev_pos[0], prev_pos[1], next_pos[0], next_pos[1])
+            separations.append(
+                Separation(
+                    prev_op_id=_operation_row_id(prev_op),
+                    next_op_id=_operation_row_id(next_op),
+                    delta_seconds=None,
+                    delta_meters=distance,
+                    op_type=op_type,
+                    kind="geometric",
+                )
+            )
+    return separations
+
+
+def is_geometric_violation(separation: Separation, min_geometric_m: float) -> bool:
+    """Return ``True`` when a geometric *separation* is below the configured minimum."""
+    if separation.delta_meters is None:
+        return False
+    return separation.delta_meters < min_geometric_m
+
+
+def _event_position(op: Operation) -> tuple[float, float] | None:
+    """Return the runway-event (lat, lon) attached to *op*, or ``None``."""
+    lat = getattr(op, "_event_lat", None)
+    lon = getattr(op, "_event_lon", None)
+    if lat is None or lon is None:
+        return None
+    return (float(lat), float(lon))

@@ -45,12 +45,23 @@ class Operation:
 
 @dataclass(frozen=True)
 class Separation:
-    """A temporal separation between two consecutive operations (seconds)."""
+    """A separation between two consecutive operations.
+
+    ``kind`` distinguishes the two indicators the simulation needs:
+
+    * ``"temporal"`` - gap in seconds (``delta_seconds`` set, ``delta_meters``
+      ``None``).
+    * ``"geometric"`` - great-circle distance in meters between the two
+      operations' runway-event positions (``delta_meters`` set, ``delta_seconds``
+      ``None``).
+    """
 
     prev_op_id: int
     next_op_id: int
-    delta_seconds: float
+    delta_seconds: float | None
     op_type: str
+    delta_meters: float | None = None
+    kind: str = "temporal"
 
 
 @dataclass(frozen=True)
@@ -103,7 +114,9 @@ CREATE TABLE IF NOT EXISTS separations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     prev_op_id INTEGER NOT NULL,
     next_op_id INTEGER NOT NULL,
-    delta_seconds REAL NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'temporal',
+    delta_seconds REAL,
+    delta_meters REAL,
     op_type TEXT NOT NULL
 );
 
@@ -216,11 +229,16 @@ class Storage:
 
     def insert_separations(self, separations: Iterable[Separation]) -> int:
         """Insert separation records; return the row count."""
-        rows = [(s.prev_op_id, s.next_op_id, s.delta_seconds, s.op_type) for s in separations]
+        rows = [
+            (s.prev_op_id, s.next_op_id, s.kind, s.delta_seconds, s.delta_meters, s.op_type)
+            for s in separations
+        ]
         self.connection.executemany(
             """
-            INSERT INTO separations (prev_op_id, next_op_id, delta_seconds, op_type)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO separations (
+                prev_op_id, next_op_id, kind, delta_seconds, delta_meters, op_type
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
             rows,
         )

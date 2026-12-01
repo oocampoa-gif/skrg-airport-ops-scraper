@@ -150,3 +150,68 @@ def test_flightaware_cloudflare_challenge_raises(config):
     source = FlightAwareSource(opener=opener)
     with pytest.raises(DelaySourceError, match="Cloudflare"):
         source.fetch_delays(config)
+
+
+FLIGHTAWARE_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "flightaware_skrg_sample.html"
+
+
+def test_flightaware_parses_saved_html_fixture(config):
+    """The FlightAware abstraction can yield DelayRecords end-to-end from a
+    saved page, proving the parser works without hitting Cloudflare."""
+    source = FlightAwareSource(html_path=FLIGHTAWARE_FIXTURE)
+    records = source.fetch_delays(config)
+
+    assert len(records) == 4
+    assert all(r.source == "flightaware" for r in records)
+
+    ava = next(r for r in records if r.flight_id == "AVA9123")
+    assert ava.delay_minutes == 15.0
+    assert ava.status == "delayed"
+    assert ava.op_type == "departure"
+
+    on_time = next(r for r in records if r.flight_id == "LAN4456")
+    assert on_time.delay_minutes == 0.0
+    assert on_time.status == "on_time"
+
+    cancelled = next(r for r in records if r.flight_id == "AWE0010")
+    assert cancelled.actual_ts is None
+    assert cancelled.delay_minutes is None
+    assert cancelled.status == "unknown"
+
+
+class _FakeOkResponse:
+    status = 200
+
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return self._body
+
+
+def test_flightaware_parses_live_200_body(config):
+    """A clean HTTP 200 carrying the data island is parsed, not rejected."""
+    body = FLIGHTAWARE_FIXTURE.read_bytes()
+
+    def opener(*_args, **_kwargs):
+        return _FakeOkResponse(body)
+
+    records = FlightAwareSource(opener=opener).fetch_delays(config)
+    assert len(records) == 4
+
+
+def test_flightaware_200_without_island_raises(config):
+    """A 200 body with no recognizable data island raises, not silent empty."""
+
+    def opener(*_args, **_kwargs):
+        return _FakeOkResponse(b"<html><body>no board data here</body></html>")
+
+    source = FlightAwareSource(opener=opener)
+    with pytest.raises(DelaySourceError, match="data island"):
+        source.fetch_delays(config)

@@ -118,6 +118,80 @@ def test_demo_populates_expected_tables(tmp_path, monkeypatch):
     assert delay_count == 4
 
 
+def test_demo_produces_geometric_separations_and_flags_violations(tmp_path, monkeypatch, capsys):
+    """Regression guard: the demo must store geometric-separation rows (kind
+    'geometric' with a delta_meters) and flag at least one below the configured
+    minimum, and the printed summary must mention geometric separations."""
+    import sqlite3
+
+    monkeypatch.chdir(tmp_path)
+    _copy_config(tmp_path)
+
+    assert cli.main(["demo"]) == 0
+    out = capsys.readouterr().out
+    assert "Geometric separations" in out
+
+    connection = sqlite3.connect(str(tmp_path / "data" / "skrg_ops.db"))
+    try:
+        geo_count = connection.execute(
+            "SELECT COUNT(*) FROM separations WHERE kind = 'geometric'"
+        ).fetchone()[0]
+        geo_with_distance = connection.execute(
+            "SELECT COUNT(*) FROM separations WHERE kind = 'geometric' "
+            "AND delta_meters IS NOT NULL"
+        ).fetchone()[0]
+    finally:
+        connection.close()
+
+    assert geo_count >= 1, "demo must store at least one geometric separation"
+    assert geo_with_distance == geo_count, "geometric rows must carry a distance"
+
+    # The separations CSV must contain the geometric kind, not only temporal.
+    sep_csv = (tmp_path / "data" / "separations.csv").read_text(encoding="utf-8")
+    assert "geometric" in sep_csv
+
+
+def test_demo_produces_nonzero_wait_time(tmp_path, monkeypatch, capsys):
+    """The demo must surface a non-zero wait time, so 'tiempos de espera' has
+    meaningful runnable-command output, not only unit tests."""
+    monkeypatch.chdir(tmp_path)
+    _copy_config(tmp_path)
+
+    assert cli.main(["demo"]) == 0
+    out = capsys.readouterr().out
+
+    match = re.search(r"maximum wait (\d+)s", out)
+    assert match is not None, "demo summary must report a maximum wait time"
+    assert int(match.group(1)) > 0, "demo must produce at least one non-zero wait time"
+
+
+def test_collect_delays_opensky_from_fixture_derives_records(tmp_path, monkeypatch, capsys):
+    """collect-delays --source opensky --from-fixture must derive real,
+    non-degenerate delay records offline (one per detected operation)."""
+    import sqlite3
+
+    monkeypatch.chdir(tmp_path)
+    _copy_config(tmp_path)
+
+    rc = cli.main(["collect-delays", "--source", "opensky", "--from-fixture"])
+    assert rc == 0
+
+    connection = sqlite3.connect(str(tmp_path / "data" / "skrg_ops.db"))
+    try:
+        total = connection.execute(
+            "SELECT COUNT(*) FROM delays WHERE source = 'opensky'"
+        ).fetchone()[0]
+        with_delay = connection.execute(
+            "SELECT COUNT(*) FROM delays WHERE source = 'opensky' "
+            "AND delay_minutes IS NOT NULL"
+        ).fetchone()[0]
+    finally:
+        connection.close()
+
+    assert total >= 3, "demo trajectory has multiple operations"
+    assert with_delay >= 1, "at least one derived delay must be non-degenerate"
+
+
 def test_collect_delays_sample_offline(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     _copy_config(tmp_path)

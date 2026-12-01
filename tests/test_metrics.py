@@ -25,6 +25,8 @@ from skrg_ops.metrics import (
     DEPARTURE,
     detect_operations,
     geometric_separation,
+    geometric_separations,
+    is_geometric_violation,
     is_separation_violation,
     runway_utilization,
     taxi_out_seconds,
@@ -109,6 +111,32 @@ def test_detect_departure_with_taxi_out() -> None:
     assert op.takeoff_or_touchdown_ts == 1_000_200
     # taxi-out = takeoff (1_000_200) - movement start (1_000_030) = 170 s
     assert op.taxi_out_s == 170.0
+
+
+def test_taxi_out_ends_at_start_of_takeoff_roll() -> None:
+    """Taxi-out must end at the START of the takeoff roll (first on-ground
+    sample crossing the roll-start speed), not at liftoff. Here movement starts
+    at +30 and the roll starts at +150 (45 m/s while still on_ground); liftoff
+    at +210 must NOT be the endpoint."""
+    icao24 = "roll01"
+    start = 3_000_000
+    states = [
+        _state(icao24, start, on_ground=True, velocity=0.0),
+        _state(icao24, start + 30, on_ground=True, velocity=5.0),  # movement start
+        _state(icao24, start + 90, on_ground=True, velocity=10.0),  # taxiing
+        _state(icao24, start + 150, on_ground=True, velocity=45.0),  # ROLL START
+        _state(icao24, start + 210, on_ground=False, velocity=80.0, vertical_rate=9.0),  # liftoff
+    ]
+    ops = detect_operations(states, _config())
+
+    assert len(ops) == 1
+    op = ops[0]
+    assert op.op_type == DEPARTURE
+    assert op.movement_start_ts == start + 30
+    # Runway event is the roll start (+150), NOT liftoff (+210).
+    assert op.takeoff_or_touchdown_ts == start + 150
+    # taxi-out = roll start (150) - movement start (30) = 120 s.
+    assert op.taxi_out_s == 120.0
 
 
 def test_detect_arrival_with_touchdown() -> None:
@@ -238,6 +266,54 @@ def test_geometric_separation_missing_position() -> None:
         position_source=0,
     )
     assert geometric_separation(a, b) is None
+
+
+def _roll_start_departure(icao24: str, start_ts: int, lat: float, lon: float) -> list[StateVector]:
+    """Departure trajectory with an on-ground roll-start sample at *lat/lon*."""
+    return [
+        _state(icao24, start_ts, on_ground=True, velocity=0.0, lat=6.1660, lon=-75.4245),
+        _state(icao24, start_ts + 30, on_ground=True, velocity=5.0, lat=6.1640, lon=-75.4250),
+        _state(icao24, start_ts + 120, on_ground=True, velocity=40.0, lat=lat, lon=lon),  # roll
+        _state(
+            icao24,
+            start_ts + 180,
+            on_ground=False,
+            velocity=80.0,
+            vertical_rate=9.0,
+            lat=lat,
+            lon=lon,
+        ),
+    ]
+
+
+def test_geometric_separations_between_consecutive_departures() -> None:
+    config = _config()
+    # Two departures whose roll-start positions are far apart (> min_geometric_m)
+    # and two that are close (< min_geometric_m), to exercise the violation flag.
+    states = _roll_start_departure("geo001", 1_000_000, lat=6.1545, lon=-75.4280)
+    states += _roll_start_departure("geo002", 1_000_060, lat=6.1545, lon=-75.4281)  # ~11 m away
+    ops = detect_operations(states, config)
+
+    seps = geometric_separations(ops, config.separation.min_geometric_m)
+    assert len(seps) == 1
+    sep = seps[0]
+    assert sep.kind == "geometric"
+    assert sep.delta_seconds is None
+    assert sep.delta_meters is not None and sep.delta_meters > 0.0
+    # Positions are metres apart, well below the 3000 m minimum -> a violation.
+    assert is_geometric_violation(sep, config.separation.min_geometric_m)
+
+
+def test_geometric_separation_not_flagged_when_far_apart() -> None:
+    config = _config()
+    states = _roll_start_departure("geo003", 2_000_000, lat=6.1545, lon=-75.4280)
+    states += _roll_start_departure("geo004", 2_000_060, lat=6.2200, lon=-75.4280)  # ~7 km north
+    ops = detect_operations(states, config)
+
+    seps = geometric_separations(ops, config.separation.min_geometric_m)
+    assert len(seps) == 1
+    assert seps[0].delta_meters is not None and seps[0].delta_meters > 3000.0
+    assert not is_geometric_violation(seps[0], config.separation.min_geometric_m)
 
 
 def test_detect_operations_on_fixture() -> None:

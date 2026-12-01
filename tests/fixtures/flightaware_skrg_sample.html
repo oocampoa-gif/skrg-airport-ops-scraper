@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!--
+  SYNTHETIC saved FlightAware-style page for SKRG, used to prove the
+  FlightAwareSource parser can yield DelayRecords offline. This is NOT a real
+  FlightAware capture (its markup is dynamic and its terms restrict scraping);
+  it reproduces the shape FlightAwareSource._parse_delays targets: a
+  JSON data island (see the script below) carrying a `flights` list,
+  where each flight has an `ident`, `scheduled` and `actual` epoch times, and a
+  `kind` of "departure"/"arrival". Delay minutes are derived as
+  round((actual - scheduled)/60, 1).
+-->
+<html lang="en">
+<head><title>SKRG - Jose Maria Cordova Intl Airport Live Flight Tracking</title></head>
+<body>
+<div id="airportBoards">Loading board...</div>
+<script>
+var trackpollBootstrap = {
+  "airport": "SKRG",
+  "flights": [
+    {"ident": "AVA9123", "kind": "departure", "scheduled": 1700000000, "actual": 1700000900},
+    {"ident": "LAN4456", "kind": "arrival", "scheduled": 1700003600, "actual": 1700003600},
+    {"ident": "VVC7789", "kind": "arrival", "scheduled": 1700007200, "actual": 1700009000},
+    {"ident": "AWE0010", "kind": "departure", "scheduled": 1700010800, "actual": null}
+  ]
+};
+</script>
+</body>
+</html>

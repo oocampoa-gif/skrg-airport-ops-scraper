@@ -11,8 +11,8 @@ The simulation needs these indicators, and this package feeds all of them:
 - **Retrasos (delays):** from a decoupled delay source (FlightAware, OpenSky-derived, or a sample fixture).
 - **Utilizacion de pista (runway utilization):** occupied fraction and operations per hour, computed per `num_runways` scenario so you can compare 1 vs 2 runways.
 - **Tiempos de espera (wait times):** seconds an operation waited beyond the minimum separation before its runway event.
-- **Tiempos de rodaje (taxi-out times):** seconds from first movement at the stand to the start of the takeoff roll, derived from ADS-B.
-- **Separacion temporal y geometrica (temporal and geometric separation):** seconds between consecutive operations (from ADS-B) and great-circle distances (from coordinates).
+- **Tiempos de rodaje (taxi-out times):** seconds from first movement at the stand to the START of the takeoff roll at the runway threshold ("desde que la aeronave empieza a moverse en el stand/puerta hasta el inicio de la carrera de despegue en cabecera"), derived from ADS-B. The roll start is detected as the first on-ground sample whose groundspeed crosses a roll-start threshold (about 30 m/s), so the measured value excludes the takeoff roll itself.
+- **Separacion temporal y geometrica (temporal and geometric separation):** seconds between consecutive operations (temporal, from ADS-B) and the great-circle distance in meters between the runway-event positions of consecutive operations (geometric, from ADS-B), plus the runway/gate distances derived from pasted Google Maps coordinates. Both temporal and geometric separations are stored in the `separations` table (distinguished by a `kind` column) and flagged against `min_temporal_seconds` / `min_geometric_m` in `config.yaml`.
 
 ## The six deliverables
 
@@ -84,8 +84,11 @@ Collect delays, choosing the source:
 ```bash
 PYTHONPATH=src python3 -m skrg_ops collect-delays --source sample       # offline fixture
 PYTHONPATH=src python3 -m skrg_ops collect-delays --source opensky      # derived from ADS-B vs schedule
+PYTHONPATH=src python3 -m skrg_ops collect-delays --source opensky --from-fixture  # derive offline from the demo trajectory
 PYTHONPATH=src python3 -m skrg_ops collect-delays --source flightaware  # best-effort, often blocked
 ```
+
+The OpenSky-derived source needs stored operations (run `collect-opensky` then `derive-metrics` first). Offline, pass `--from-fixture` to derive non-degenerate delays from the committed multi-sample demo trajectory: it synthesises a nominal scheduled roll-start per departure (movement start plus the configured nominal taxi time) and compares it to the actual roll-start, so flights that taxied longer than nominal show a positive delay.
 
 See [OpenSky Network](https://opensky-network.org/) and [FlightAware](https://www.flightaware.com/live/airport/SKRG) for the upstream sources.
 
@@ -112,7 +115,7 @@ All data is stored in a SQLite database (`data/skrg_ops.db` by default) and can 
 | --- | --- |
 | `state_vectors` | Raw ADS-B samples from OpenSky (position, altitude, velocity, on-ground flag, plus an ingest timestamp). |
 | `operations` | Derived departures and arrivals with movement-start, takeoff/touchdown time, taxi-out seconds, and nearest runway end. |
-| `separations` | Temporal gaps (seconds) between consecutive same-type operations. |
+| `separations` | Separations between consecutive same-type operations. A `kind` column marks each row `temporal` (gap in seconds, `delta_seconds`) or `geometric` (great-circle distance in meters between runway-event positions, `delta_meters`). |
 | `delays` | Delay records: flight id, scheduled and actual times, delay minutes, source, status, operation type. |
 
 `export_csv` writes any table to a CSV file with a header row. The `demo` command exports `state_vectors.csv`, `operations.csv`, `separations.csv`, and `delays.csv`.
@@ -121,7 +124,9 @@ All data is stored in a SQLite database (`data/skrg_ops.db` by default) and can 
 
 ### FlightAware: Cloudflare protection and terms of service
 
-FlightAware is the most current public delay board, but it sits behind Cloudflare and its terms of service restrict automated scraping. `FlightAwareSource` is therefore **best-effort**: it sends a browser-like request and, when it hits a Cloudflare challenge, an HTTP block, or a timeout, it raises a clear `DelaySourceError` pointing to the fallbacks instead of crashing. Do not rely on it for production data.
+FlightAware is the most current public delay board, but it sits behind Cloudflare and its terms of service restrict automated scraping. `FlightAwareSource` is therefore **best-effort**: it sends a browser-like request and, when it hits a Cloudflare challenge, an HTTP block, or a timeout, it raises a clear `DelaySourceError` pointing to the fallbacks instead of crashing. Do not rely on it for live production data.
+
+The source does carry a real parser so the abstraction is demonstrably usable end to end: it extracts the embedded `trackpollBootstrap` JSON data island from a FlightAware page body and turns each flight into a `DelayRecord`. Because the live markup is dynamic and ToS restricted, the parser is validated against a committed saved page (`tests/fixtures/flightaware_skrg_sample.html`) rather than a live capture; pass `FlightAwareSource(html_path=...)` to parse a saved page offline. Against a live page that returns a clean 200 the parser runs best-effort and raises a clear error if the data island is absent (client-side rendering or a layout change), rather than returning silently empty data.
 
 The delay collector is built behind a `DelaySource` interface so you can swap the source without rewriting the pipeline. Documented fallbacks:
 

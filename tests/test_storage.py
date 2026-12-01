@@ -79,10 +79,26 @@ def test_operations_separations_delays_round_trip(tmp_path: Path) -> None:
                     next_op_id=op_ids[1],
                     delta_seconds=120.0,
                     op_type="mixed",
-                )
+                ),
+                Separation(
+                    prev_op_id=op_ids[0],
+                    next_op_id=op_ids[1],
+                    delta_seconds=None,
+                    delta_meters=4200.0,
+                    op_type="mixed",
+                    kind="geometric",
+                ),
             ]
         )
-        assert store.count("separations") == 1
+        assert store.count("separations") == 2
+
+        rows = store.fetch_all("separations")
+        temporal = next(r for r in rows if r["kind"] == "temporal")
+        geometric = next(r for r in rows if r["kind"] == "geometric")
+        assert temporal["delta_seconds"] == 120.0
+        assert temporal["delta_meters"] is None
+        assert geometric["delta_meters"] == 4200.0
+        assert geometric["delta_seconds"] is None
 
         store.insert_delays(
             [

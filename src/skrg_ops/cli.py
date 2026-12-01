@@ -35,6 +35,8 @@ from .metrics import (
     DEPARTURE,
     UtilizationScenario,
     detect_operations,
+    geometric_separations,
+    is_geometric_violation,
     runway_utilization,
     temporal_separations,
     wait_times,
@@ -51,11 +53,15 @@ class MetricsSummary:
     departures: int
     arrivals: int
     separations: int
+    geometric_separations: int
+    geometric_violations: int
     wait_times: int
     window_seconds: float
     utilization: dict[int, UtilizationScenario]
     sample_taxi_out_s: float | None = None
     min_separation_s: float | None = None
+    min_geometric_m: float | None = None
+    max_wait_s: float | None = None
     exports: list[str] = field(default_factory=list)
 
 
@@ -150,8 +156,13 @@ def _run_metrics(
         # Attach storage row ids so separations reference real operation rows.
         for op, op_id in zip(operations, op_ids, strict=False):
             object.__setattr__(op, "_op_id", op_id)
-        separations = temporal_separations(operations, config.separation.min_temporal_seconds)
-        store.insert_separations(separations)
+        temporal = temporal_separations(operations, config.separation.min_temporal_seconds)
+        geometric = geometric_separations(operations, config.separation.min_geometric_m)
+        # Both temporal and geometric separation rows share the separations
+        # table (distinguished by the `kind` column), so the geometric-
+        # separation indicator is persisted and exported like the temporal one.
+        store.insert_separations(temporal)
+        store.insert_separations(geometric)
 
         for table in ("operations", "separations"):
             out_path = export_root / f"{table}.csv"
@@ -162,18 +173,30 @@ def _run_metrics(
     arrivals = sum(1 for op in operations if op.op_type == ARRIVAL)
     taxi_values = [op.taxi_out_s for op in operations if op.taxi_out_s is not None]
     sample_taxi_out = taxi_values[0] if taxi_values else None
-    min_separation = min((s.delta_seconds for s in separations), default=None)
+    min_separation = min(
+        (s.delta_seconds for s in temporal if s.delta_seconds is not None), default=None
+    )
+    geo_distances = [s.delta_meters for s in geometric if s.delta_meters is not None]
+    min_geometric = min(geo_distances, default=None)
+    geometric_violations = sum(
+        1 for s in geometric if is_geometric_violation(s, config.separation.min_geometric_m)
+    )
+    max_wait = max((w.wait_seconds for w in waits), default=None)
 
     return MetricsSummary(
         operations=len(operations),
         departures=departures,
         arrivals=arrivals,
-        separations=len(separations),
+        separations=len(temporal),
+        geometric_separations=len(geometric),
+        geometric_violations=geometric_violations,
         wait_times=len(waits),
         window_seconds=window,
         utilization=utilization,
         sample_taxi_out_s=sample_taxi_out,
         min_separation_s=min_separation,
+        min_geometric_m=min_geometric,
+        max_wait_s=max_wait,
         exports=exports,
     )
 
@@ -189,14 +212,28 @@ def _print_metrics_summary(summary: MetricsSummary) -> None:
     if summary.min_separation_s is not None:
         print(
             f"Temporal separations: {summary.separations} "
-            f"(minimum gap {summary.min_separation_s:.0f}s); "
-            f"wait-time records: {summary.wait_times}."
+            f"(minimum gap {summary.min_separation_s:.0f}s)."
         )
     else:
-        print(
-            f"Temporal separations: {summary.separations}; "
-            f"wait-time records: {summary.wait_times}."
+        print(f"Temporal separations: {summary.separations}.")
+    if summary.geometric_separations:
+        geo_min = (
+            f"{summary.min_geometric_m:.0f}m" if summary.min_geometric_m is not None else "n/a"
         )
+        print(
+            f"Geometric separations: {summary.geometric_separations} "
+            f"(minimum distance {geo_min}; "
+            f"{summary.geometric_violations} below the configured minimum)."
+        )
+    else:
+        print("Geometric separations: 0.")
+    if summary.max_wait_s is not None:
+        print(
+            f"Wait-time records: {summary.wait_times} "
+            f"(maximum wait {summary.max_wait_s:.0f}s)."
+        )
+    else:
+        print(f"Wait-time records: {summary.wait_times}.")
     for runways in sorted(summary.utilization):
         scenario = summary.utilization[runways]
         print(
@@ -256,9 +293,15 @@ def cmd_collect_delays(args: argparse.Namespace) -> int:
     config = _load_config(args.config)
     try:
         if args.source == OpenSkyDerivedDelaySource.name:
-            states = _load_fixture_states(_OPENSKY_FIXTURE)
-            operations = detect_operations(states, config)
-            source = get_delay_source(args.source, operations=operations)
+            operations, schedules = _opensky_delay_inputs(args, config)
+            if not operations:
+                print(
+                    "No operations available to derive delays from. Run "
+                    "'collect-opensky' then 'derive-metrics' to store operations, "
+                    "or pass --from-fixture to use the committed demo trajectory."
+                )
+                return 1
+            source = get_delay_source(args.source, operations=operations, schedules=schedules)
         else:
             source = get_delay_source(args.source)
     except ValueError as exc:
@@ -278,6 +321,43 @@ def cmd_collect_delays(args: argparse.Namespace) -> int:
         store.export_csv("delays", export_path)
     print(f"Stored {inserted} delay record(s) into {args.db}; exported {export_path}.")
     return 0
+
+
+def _opensky_delay_inputs(
+    args: argparse.Namespace, config: Config
+) -> tuple[list, dict[str, int]]:
+    """Build (operations, schedules) for the OpenSky-derived delay source.
+
+    With ``--from-fixture`` the operations come from the committed multi-sample
+    demo trajectory (the single-snapshot sample has one row per aircraft and
+    cannot show the transitions detection needs). Otherwise they are rebuilt
+    from the ``state_vectors`` stored by ``collect-opensky``.
+
+    No real timetable is available offline, so a plausible scheduled roll-start
+    is synthesised per departure as ``movement_start + nominal taxi time`` (the
+    configured lower bound ``taxi_time_s.min``). A flight that taxied longer than
+    nominal then shows a positive delay and one that taxied faster shows an
+    early (on-time) record, so the source derives a non-degenerate mix instead
+    of a single empty record. Arrivals, which have no movement-start, are left
+    without a schedule (status ``unknown``).
+    """
+    if args.from_fixture:
+        states = _load_fixture_states(_DEMO_TRACK_FIXTURE)
+    else:
+        with Storage(args.db) as store:
+            store.create_schema()
+            rows = store.fetch_all("state_vectors")
+        states = [_row_to_state(row) for row in rows]
+
+    operations = detect_operations(states, config)
+    planned_taxi = config.simulation.taxi_time_s.min
+    schedules: dict[str, int] = {}
+    for op in operations:
+        if op.op_type != DEPARTURE or op.movement_start_ts is None:
+            continue
+        flight_id = (op.callsign or "").strip() or op.icao24
+        schedules[flight_id] = int(op.movement_start_ts + planned_taxi)
+    return operations, schedules
 
 
 def cmd_demo(args: argparse.Namespace) -> int:
@@ -372,6 +452,14 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["flightaware", "opensky", "sample"],
         default="sample",
         help="delay source to use (default: sample, fully offline)",
+    )
+    delays.add_argument(
+        "--from-fixture",
+        action="store_true",
+        help=(
+            "for --source opensky: derive delays from the committed demo "
+            "trajectory instead of the stored state vectors"
+        ),
     )
     delays.set_defaults(func=cmd_collect_delays)
 
