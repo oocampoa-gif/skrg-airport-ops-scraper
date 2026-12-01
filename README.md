@@ -1,5 +1,14 @@
 # SKRG Airport Ops Scraper
 
+This repository hosts **two independent, coexisting subprojects** for the Jose Maria Cordova airport (SKRG / MDE):
+
+1. **`skrg_ops`** - the operational-data layer described below: it collects ADS-B positions, derives timing metrics, collects delays and computes runway geometry for a runway-operations simulation.
+2. **`skrg_plano`** - an **offline viewer of the 2026 airport plan**: it loads and validates `plano/mde_2026.geojson`, computes areas and lengths, reads `docs/ficha_tecnica_2026.md` and renders a single self-contained HTML viewer. See [Visor del plano 2026](#visor-del-plano-2026).
+
+Both run on the Python standard library alone and share no code. The sections up to "Offline plan viewer" document `skrg_ops`; the Spanish section at the end documents `skrg_plano`.
+
+## skrg_ops: operational-data layer
+
 Collect operational data for **Jose Maria Cordova International Airport (SKRG, Rionegro / Medellin)** and derive the indicators that feed a runway-operations simulation.
 
 The simulation studies landings and takeoffs on the runway with a scope of 1 to 2 runways and arriving aircraft. This project is the data layer: it gathers ADS-B positions, derives timing metrics, collects delays, and computes runway geometry, then stores everything in SQLite and CSV so the simulation can consume it.
@@ -157,4 +166,60 @@ PYTHONPATH=src python3 -m skrg_plano build          # writes dist/visor/index.ht
 xdg-open dist/visor/index.html                       # or open it in any browser
 ```
 
-The output path defaults to `dist/visor/index.html` (override with `--out`). `dist/` is gitignored, so the generated HTML is **not** committed; regenerate it with the command above. The viewer shows toggleable capas (`lado_aire`, `lado_tierra`, `obras_2026` on by default; `plan_maestro` off), obras in a red hatch, `plan_maestro` as a dashed purple overlay, a click-to-inspect detail panel, an indicators panel sourced from the ficha, and a legend, scale bar, north arrow and the cut-off date. Full documentation lands in a later feature.
+The output path defaults to `dist/visor/index.html` (override with `--out`). `dist/` is gitignored, so the generated HTML is **not** committed; regenerate it with the command above. The viewer shows toggleable capas (`lado_aire`, `lado_tierra`, `obras_2026` on by default; `plan_maestro` off), obras in a red hatch, `plan_maestro` as a dashed purple overlay, a click-to-inspect detail panel, an indicators panel sourced from the ficha, and a legend, scale bar, north arrow and the cut-off date. The full Spanish documentation is in [Visor del plano 2026](#visor-del-plano-2026) below.
+
+---
+
+## Visor del plano 2026
+
+`skrg_plano` es el segundo subproyecto del repositorio. Genera un **visor interactivo y completamente offline** del plano 2026 del Aeropuerto Internacional José María Córdova (SKRG / MDE), en Rionegro, Antioquia. Toda la geometría proviene de `plano/mde_2026.geojson` y todas las cifras provienen de `docs/ficha_tecnica_2026.md`; no hay coordenadas ni números escritos a mano en la capa de presentación.
+
+### Propósito
+
+Mostrar, sobre un esquema del aeropuerto, el estado 2026 de la infraestructura (lado aire, lado tierra, obras de optimización en curso y actuaciones del Plan Maestro no ejecutadas o futuras), con un panel de detalle por elemento, áreas y longitudes calculadas, y un panel de indicadores trazables a la ficha técnica.
+
+### Generar y abrir el visor
+
+Un único comando genera el HTML autocontenido:
+
+```bash
+PYTHONPATH=src python3 -m skrg_plano build          # escribe dist/visor/index.html
+```
+
+La ruta de salida por defecto es `dist/visor/index.html` (se cambia con `--out`). `dist/` está en `.gitignore`, así que el HTML generado **no** se versiona: se regenera con el comando anterior. Para abrirlo basta con abrir ese `index.html` en cualquier navegador; funciona **sin red**: SVG en línea, CSS en línea y JavaScript puro en línea, sin CDN, sin teselas de mapa y sin ningún `src`/`href` externo.
+
+Para validar el GeoJSON e imprimir un resumen por capa y estado:
+
+```bash
+PYTHONPATH=src python3 -m skrg_plano validate
+```
+
+### Figura de referencia
+
+![Plano esquemático SKRG/MDE 2026](plano/plano_mde_2026.svg)
+
+El repositorio incluye `plano/plano_mde_2026.svg` como figura de referencia. **No hay PNG**: no es posible rasterizar a PNG en este entorno sin dependencias externas; la ausencia del PNG queda registrada en [`docs/pendientes.md`](docs/pendientes.md).
+
+### Refinamiento con OpenStreetMap (R7)
+
+La geometría de confianza `media` o `baja` puede refinarse contra OpenStreetMap vía la Overpass API:
+
+```bash
+PYTHONPATH=src python3 -m skrg_plano refine-osm      # requiere red
+```
+
+**Advertencia de red:** este comando descarga datos de `https://overpass-api.de/api/interpreter` y por tanto **requiere conexión a internet**. En un entorno sin red falla con un mensaje claro y código de salida distinto de cero, sin traza de error. La lógica de parseo y fusión se valida offline contra `tests/fixtures/overpass_skrg_sample.json`. El refinamiento solo reemplaza features de confianza `media`/`baja`; nunca altera los umbrales (`THR-01`, `THR-19`), el eje de pista (`RWY-AXIS`), la traza GPX (`REF-GPX`) ni ninguna feature de confianza `alta`. Cada cambio aplicado queda documentado en `docs/cambios_geometria.md`.
+
+### Fuentes
+
+- `plano/mde_2026.geojson`: geometría georreferenciada del plano 2026 (EPSG:4326), fecha de corte 2026-12-01, generada de forma reproducible por `scripts/build_plano.py`.
+- `docs/ficha_tecnica_2026.md`: ficha técnica con las cifras 2026 (AIP, ANI, Plan Maestro y prensa), única fuente de verdad del panel de indicadores.
+- `plano/traza_usuario_mapy_652m.gpx`: traza de alta confianza aportada por el usuario.
+- OpenStreetMap (Overpass API), solo cuando se ejecuta el refinamiento en vivo.
+
+### Limitaciones
+
+- El plano es **esquemático**: **Plano esquemático, no apto para navegación ni ingeniería.** Este aviso aparece de forma literal en el visor.
+- No sustituye cartografía aeronáutica oficial ni planos de ingeniería.
+- El refinamiento OSM en vivo requiere red; en el sandbox offline solo se valida su lógica contra fixtures.
+- No se genera PNG del plano (ver `docs/pendientes.md`); se usa el SVG como figura.
