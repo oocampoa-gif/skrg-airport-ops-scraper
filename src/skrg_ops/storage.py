@@ -1,0 +1,284 @@
+"""SQLite + CSV storage for collected state vectors and derived metrics.
+
+Uses only the Python standard library (:mod:`sqlite3` and :mod:`csv`). The
+schema is shaped so the later features fit without migration:
+
+* ``state_vectors`` - raw ADS-B samples from OpenSky (FEAT-002).
+* ``operations``   - derived departures/arrivals with taxi-out (FEAT-003).
+* ``separations``  - temporal gaps between consecutive operations (FEAT-003).
+* ``delays``       - delay records from the decoupled delay sources (FEAT-004).
+
+All inserts use parameterized SQL (no string interpolation), so values such as
+callsigns containing quotes are handled safely.
+"""
+
+from __future__ import annotations
+
+import csv
+import sqlite3
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+from .opensky import StateVector
+
+__all__ = [
+    "Operation",
+    "Separation",
+    "DelayRecord",
+    "Storage",
+]
+
+
+@dataclass(frozen=True)
+class Operation:
+    """A derived runway operation (one departure or arrival)."""
+
+    icao24: str
+    callsign: str | None
+    op_type: str  # "departure" or "arrival"
+    movement_start_ts: int | None
+    takeoff_or_touchdown_ts: int | None
+    taxi_out_s: float | None
+    runway: str | None
+
+
+@dataclass(frozen=True)
+class Separation:
+    """A temporal separation between two consecutive operations (seconds)."""
+
+    prev_op_id: int
+    next_op_id: int
+    delta_seconds: float
+    op_type: str
+
+
+@dataclass(frozen=True)
+class DelayRecord:
+    """A delay record from a delay source (FlightAware / OpenSky-derived / sample)."""
+
+    flight_id: str
+    scheduled_ts: int | None
+    actual_ts: int | None
+    delay_minutes: float | None
+    source: str
+    status: str | None
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS state_vectors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    icao24 TEXT NOT NULL,
+    callsign TEXT,
+    origin_country TEXT,
+    time_position INTEGER,
+    last_contact INTEGER,
+    longitude REAL,
+    latitude REAL,
+    baro_altitude REAL,
+    on_ground INTEGER NOT NULL,
+    velocity REAL,
+    true_track REAL,
+    vertical_rate REAL,
+    geo_altitude REAL,
+    squawk TEXT,
+    spi INTEGER NOT NULL,
+    position_source INTEGER,
+    ingest_ts INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS operations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    icao24 TEXT NOT NULL,
+    callsign TEXT,
+    op_type TEXT NOT NULL,
+    movement_start_ts INTEGER,
+    takeoff_or_touchdown_ts INTEGER,
+    taxi_out_s REAL,
+    runway TEXT
+);
+
+CREATE TABLE IF NOT EXISTS separations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    prev_op_id INTEGER NOT NULL,
+    next_op_id INTEGER NOT NULL,
+    delta_seconds REAL NOT NULL,
+    op_type TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS delays (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    flight_id TEXT NOT NULL,
+    scheduled_ts INTEGER,
+    actual_ts INTEGER,
+    delay_minutes REAL,
+    source TEXT NOT NULL,
+    status TEXT
+);
+"""
+
+_TABLES = ("state_vectors", "operations", "separations", "delays")
+
+
+class Storage:
+    """A SQLite-backed store for collected data and derived metrics.
+
+    Use as a context manager (``with Storage(path) as store: ...``) or close
+    explicitly with :meth:`close`.
+    """
+
+    def __init__(self, path: str | Path = "data/skrg_ops.db") -> None:
+        self.path = Path(path)
+        if self.path.parent and str(self.path.parent) not in ("", "."):
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.connection = sqlite3.connect(str(self.path))
+        self.connection.row_factory = sqlite3.Row
+
+    def __enter__(self) -> Storage:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self.connection.close()
+
+    def create_schema(self) -> None:
+        """Create all tables if they do not already exist (idempotent)."""
+        self.connection.executescript(_SCHEMA)
+        self.connection.commit()
+
+    def insert_state_vectors(self, vectors: Iterable[StateVector], ingest_ts: int) -> int:
+        """Insert state vectors stamped with *ingest_ts*; return the row count."""
+        rows = [
+            (
+                v.icao24,
+                v.callsign,
+                v.origin_country,
+                v.time_position,
+                v.last_contact,
+                v.longitude,
+                v.latitude,
+                v.baro_altitude,
+                int(v.on_ground),
+                v.velocity,
+                v.true_track,
+                v.vertical_rate,
+                v.geo_altitude,
+                v.squawk,
+                int(v.spi),
+                v.position_source,
+                ingest_ts,
+            )
+            for v in vectors
+        ]
+        self.connection.executemany(
+            """
+            INSERT INTO state_vectors (
+                icao24, callsign, origin_country, time_position, last_contact,
+                longitude, latitude, baro_altitude, on_ground, velocity,
+                true_track, vertical_rate, geo_altitude, squawk, spi,
+                position_source, ingest_ts
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        self.connection.commit()
+        return len(rows)
+
+    def insert_operations(self, operations: Iterable[Operation]) -> list[int]:
+        """Insert operations one by one; return their new row ids in order."""
+        ids: list[int] = []
+        cursor = self.connection.cursor()
+        for op in operations:
+            cursor.execute(
+                """
+                INSERT INTO operations (
+                    icao24, callsign, op_type, movement_start_ts,
+                    takeoff_or_touchdown_ts, taxi_out_s, runway
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    op.icao24,
+                    op.callsign,
+                    op.op_type,
+                    op.movement_start_ts,
+                    op.takeoff_or_touchdown_ts,
+                    op.taxi_out_s,
+                    op.runway,
+                ),
+            )
+            ids.append(int(cursor.lastrowid or 0))
+        self.connection.commit()
+        return ids
+
+    def insert_separations(self, separations: Iterable[Separation]) -> int:
+        """Insert separation records; return the row count."""
+        rows = [(s.prev_op_id, s.next_op_id, s.delta_seconds, s.op_type) for s in separations]
+        self.connection.executemany(
+            """
+            INSERT INTO separations (prev_op_id, next_op_id, delta_seconds, op_type)
+            VALUES (?, ?, ?, ?)
+            """,
+            rows,
+        )
+        self.connection.commit()
+        return len(rows)
+
+    def insert_delays(self, delays: Iterable[DelayRecord]) -> int:
+        """Insert delay records; return the row count."""
+        rows = [
+            (d.flight_id, d.scheduled_ts, d.actual_ts, d.delay_minutes, d.source, d.status)
+            for d in delays
+        ]
+        self.connection.executemany(
+            """
+            INSERT INTO delays (
+                flight_id, scheduled_ts, actual_ts, delay_minutes, source, status
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        self.connection.commit()
+        return len(rows)
+
+    def count(self, table: str) -> int:
+        """Return the number of rows in *table* (validated against known tables)."""
+        name = self._validate_table(table)
+        cursor = self.connection.execute(f"SELECT COUNT(*) AS n FROM {name}")
+        row = cursor.fetchone()
+        return int(row["n"])
+
+    def fetch_all(self, table: str) -> list[sqlite3.Row]:
+        """Return all rows of *table* ordered by id."""
+        name = self._validate_table(table)
+        cursor = self.connection.execute(f"SELECT * FROM {name} ORDER BY id")
+        return list(cursor.fetchall())
+
+    def export_csv(self, table: str, path: str | Path) -> int:
+        """Dump *table* to a CSV file at *path*; return the exported row count.
+
+        The first CSV line is the column header. Returns the number of data rows.
+        """
+        name = self._validate_table(table)
+        cursor = self.connection.execute(f"SELECT * FROM {name} ORDER BY id")
+        columns = [description[0] for description in cursor.description]
+        out_path = Path(path)
+        if out_path.parent and str(out_path.parent) not in ("", "."):
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+        count = 0
+        with out_path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(columns)
+            for row in cursor:
+                writer.writerow([row[column] for column in columns])
+                count += 1
+        return count
+
+    @staticmethod
+    def _validate_table(table: str) -> str:
+        """Guard against SQL injection in table names (identifiers can't be bound)."""
+        if table not in _TABLES:
+            allowed = ", ".join(_TABLES)
+            raise ValueError(f"unknown table {table!r}; expected one of: {allowed}")
+        return table

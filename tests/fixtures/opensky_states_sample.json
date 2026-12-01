@@ -1,0 +1,11 @@
+{
+  "_comment": "Real-shaped OpenSky /states/all response sample for tests. Mirrors the live schema: a JSON object with an epoch 'time' and a 'states' list where each entry is a 17-element positional array [icao24, callsign, origin_country, time_position, last_contact, longitude, latitude, baro_altitude, on_ground, velocity, true_track, vertical_rate, sensors(null), geo_altitude, squawk, spi, position_source]. Aircraft are placed in/near SKRG (lat ~6.16, lon ~-75.42). Includes one on_ground=true taxiing sample, airborne samples, and one aircraft outside the SKRG bounding box to exercise collect() filtering.",
+  "time": 1700000000,
+  "states": [
+    ["0a1b2c", "AVA123  ", "Colombia", 1700000000, 1700000000, -75.4231, 6.1612, 0, true, 7.2, 12.5, 0, null, null, "7421", false, 0],
+    ["0a1b2d", "LAN456  ", "Chile", 1700000000, 1700000000, -75.4195, 6.1702, 2652.2, false, 78.4, 9.8, 5.2, null, 2743.1, "3102", false, 0],
+    ["0a1b2e", "VVC789  ", "Colombia", 1700000000, 1700000000, -75.4502, 6.2051, 3810.0, false, 112.6, 190.3, -3.4, null, 3901.4, "6553", false, 0],
+    ["0a1b2f", "AWE010  ", "United States", 1699999990, 1699999995, -75.3802, 6.0901, 1524.0, false, 95.1, 7.4, 8.0, null, 1600.2, "1200", true, 0],
+    ["0a1b30", "BOGUS99 ", "Argentina", 1700000000, 1700000000, -80.1234, 10.5678, 11277.6, false, 243.0, 272.1, 0, null, 11300.0, "2000", false, 0]
+  ]
+}
