@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "skrg-airport-ops-scraper"
+version = "0.1.0"
+description = "Collect SKRG (Jose Maria Cordova) airport operational data for a runway simulation"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "skrg-ops" }]
+keywords = ["skrg", "airport", "opensky", "ads-b", "runway", "simulation"]
+
+# The base install needs NO third-party packages: the code runs offline on the
+# standard library. The extras below are only needed for real deployments.
+dependencies = []
+
+[project.optional-dependencies]
+yaml = ["PyYAML>=6"]
+http = ["requests>=2.31"]
+
+[project.scripts]
+skrg-ops = "skrg_ops.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.10"
+disallow_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true

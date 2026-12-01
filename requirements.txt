@@ -1,0 +1,8 @@
+# These dependencies are only needed for REAL deployment / live data collection.
+# The package itself runs fully offline using only the Python standard library:
+#   - config loading falls back to a bundled minimal YAML parser when PyYAML is absent
+#   - HTTP collection (later features) uses urllib.request when requests is absent
+# Install them when you want to use PyYAML and the requests-based collectors:
+#   pip install -r requirements.txt
+PyYAML>=6
+requests>=2.31

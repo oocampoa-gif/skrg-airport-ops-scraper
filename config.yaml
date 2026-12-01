@@ -1,0 +1,57 @@
+# SKRG (Jose Maria Cordova International, Rionegro / Medellin) operational config.
+#
+# How to fill in the geometry:
+#   1. Open Google Maps and find the airport (ICAO SKRG).
+#   2. Right-click a point to copy its "lat, lon" (decimal degrees).
+#   3. Paste the numbers into the `lat` / `lon` fields marked below.
+# Only the runway threshold and gate coordinates need your input; the airport
+# reference values and bounding box are already set for SKRG.
+
+airport:
+  icao: SKRG
+  lat: 6.1645          # airport reference point (ARP) latitude
+  lon: -75.4231        # airport reference point (ARP) longitude
+  elevation_m: 2142    # field elevation in meters
+
+# Bounding box used to query OpenSky for aircraft around SKRG.
+# (A generous box over the Rio Negro / Medellin valley.)
+bounding_box:
+  lamin: 5.95
+  lamax: 6.40
+  lomin: -75.65
+  lomax: -75.20
+
+# SKRG has ONE physical runway, designated 01/19 (two ends of the same strip).
+# Paste the lat/lon of each runway END (threshold) from Google Maps below.
+runway:
+  name: "01/19"
+  thresholds:
+    # Runway end 01 (approach from the south, heading ~010 deg).
+    # PASTE Google Maps coordinates of the 01 threshold here:
+    "01":
+      lat: 6.1545      # <-- replace with the 01 threshold latitude from Google Maps
+      lon: -75.4280    # <-- replace with the 01 threshold longitude from Google Maps
+    # Runway end 19 (approach from the north, heading ~190 deg).
+    # PASTE Google Maps coordinates of the 19 threshold here:
+    "19":
+      lat: 6.1745      # <-- replace with the 19 threshold latitude from Google Maps
+      lon: -75.4182    # <-- replace with the 19 threshold longitude from Google Maps
+  # Aircraft gates / stands. Add one entry per gate; paste its lat/lon from
+  # Google Maps. Distances from each gate to each runway end are derived.
+  gates:
+    - name: "G1"       # example gate; rename / duplicate as needed
+      lat: 6.1660      # <-- replace with the gate latitude from Google Maps
+      lon: -75.4245    # <-- replace with the gate longitude from Google Maps
+
+# Separation minima used by the metrics and simulation.
+separation:
+  min_temporal_seconds: 60      # minimum seconds between consecutive operations
+  min_geometric_m: 3000         # minimum geometric separation in meters
+
+# Simulation parameters (the "1 to 2 runways" scenarios and taxi assumptions).
+simulation:
+  num_runways: [1, 2]           # scenarios to compare: 1 vs 2 runways
+  taxi_time_s:
+    default: 300                # default taxi time assumption (seconds)
+    min: 120                    # lower bound for taxi time sensitivity
+    max: 600                    # upper bound for taxi time sensitivity
