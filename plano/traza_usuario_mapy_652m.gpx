@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="https://mapy.com/">
+	<metadata>
+		<name>SKRG/MDE - fachada curva del terminal hacia plataforma</name>
+		<desc>Traza REAL medida manualmente por el usuario en mapy.com (652 m). Fachada este (lado aire) del edificio terminal de pasajeros del Aeropuerto Internacional José María Córdova. Confianza alta. EPSG:4326. Fecha de corte 2026-12-01.</desc>
+	</metadata>
+	<trk>
+		<name>652 m de medida manual</name>
+		<desc>Coordenadas originales sin modificar; coinciden con REF-GPX y la fachada este de TERM-PAX en plano/mde_2026.geojson.</desc>
+		<trkseg>
+			<trkpt lat="6.169556" lon="-75.429380"><ele>2132.000000</ele></trkpt>
+			<trkpt lat="6.169642" lon="-75.429010"><ele>2131.493652</ele></trkpt>
+			<trkpt lat="6.169753" lon="-75.428600"><ele>2131.937256</ele></trkpt>
+			<trkpt lat="6.169840" lon="-75.428250"><ele>2132.000000</ele></trkpt>
+			<trkpt lat="6.169947" lon="-75.427960"><ele>2131.559570</ele></trkpt>
+			<trkpt lat="6.170113" lon="-75.427704"><ele>2131.822998</ele></trkpt>
+			<trkpt lat="6.170315" lon="-75.427475"><ele>2131.339355</ele></trkpt>
+			<trkpt lat="6.170588" lon="-75.427290"><ele>2131.635010</ele></trkpt>
+			<trkpt lat="6.170903" lon="-75.427160"><ele>2131.867920</ele></trkpt>
+			<trkpt lat="6.171215" lon="-75.427090"><ele>2132.351318</ele></trkpt>
+			<trkpt lat="6.171766" lon="-75.427155"><ele>2132.420410</ele></trkpt>
+			<trkpt lat="6.172197" lon="-75.427345"><ele>2133.186523</ele></trkpt>
+			<trkpt lat="6.172562" lon="-75.427660"><ele>2135.088623</ele></trkpt>
+			<trkpt lat="6.172842" lon="-75.428120"><ele>2135.946777</ele></trkpt>
+			<trkpt lat="6.173026" lon="-75.428856"><ele>2133.861572</ele></trkpt>
+		</trkseg>
+	</trk>
+</gpx>
