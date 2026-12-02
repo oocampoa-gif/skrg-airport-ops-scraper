@@ -281,9 +281,10 @@ class DescriptiveStats:
 
 
 #: Sentinel for :attr:`SampleSizeReport.n_required` when the required sample
-#: size cannot be computed yet (fewer than two observations, so no stdev). It is
-#: NOT zero: zero would read as "no data needed", which is the opposite of the
-#: truth for an empty or single-observation pre-sample.
+#: size cannot be computed yet (fewer than two observations so no stdev, or a
+#: degenerate pre-sample whose stddev is not positive). It is NOT zero: zero
+#: would read as "no data needed", which is the opposite of the truth for an
+#: empty, single-observation, or zero-variance pre-sample.
 N_REQUIRED_UNDETERMINED = -1
 
 
@@ -292,10 +293,12 @@ class SampleSizeReport:
     """Required vs collected sample size for one numeric variable.
 
     ``n_required`` is :data:`N_REQUIRED_UNDETERMINED` (``-1``) when it cannot be
-    computed because the pre-sample has fewer than two observations (no
-    computable standard deviation). In that case ``sufficient`` is ``False`` and
-    :attr:`undetermined` is ``True`` - a thin or empty pre-sample is reported as
-    NOT sufficient (fail closed), never as trivially satisfied.
+    computed meaningfully: either the pre-sample has fewer than two observations
+    (no computable standard deviation) or its standard deviation is not positive
+    (a degenerate, zero-variance pre-sample). In that case ``sufficient`` is
+    ``False`` and :attr:`undetermined` is ``True`` - a thin, empty, or
+    zero-variance pre-sample is reported as NOT sufficient (fail closed), never
+    as trivially satisfied.
     """
 
     variable: str
@@ -307,7 +310,11 @@ class SampleSizeReport:
 
     @property
     def undetermined(self) -> bool:
-        """``True`` when the required sample size could not be computed (n<2)."""
+        """``True`` when the required sample size could not be computed.
+
+        This covers both a thin pre-sample (fewer than two observations) and a
+        degenerate pre-sample whose standard deviation is not positive.
+        """
         return self.n_required == N_REQUIRED_UNDETERMINED
 
 
@@ -684,27 +691,38 @@ def build_sample_size_report(
     :func:`sample_size_for`; ``n_collected`` is the count of numeric
     observations and ``sufficient`` is ``n_collected >= n_required``.
 
-    Variables with fewer than two observations have no computable standard
-    deviation, so the required ``n`` is UNDETERMINED: such a variable reports
-    ``n_required = N_REQUIRED_UNDETERMINED`` (``-1``) and ``sufficient = False``.
-    This fails CLOSED - an empty zero-observation stub (runway occupancy,
-    taxi-in before track extraction) or a single-observation pre-sample is never
-    reported as "suficiente", matching ``docs/pendientes.md`` which requires
-    those gaps to be flagged ``insuficiente``. Categorical and assumption
-    variables are excluded (they get no report).
+    The required ``n`` is UNDETERMINED - reported as
+    ``n_required = N_REQUIRED_UNDETERMINED`` (``-1``) with ``sufficient = False`` -
+    whenever it cannot be computed meaningfully:
+
+    * fewer than two observations (no computable standard deviation), or
+    * a pre-sample standard deviation that is not meaningfully positive
+      (``stddev <= 0``, i.e. all observations coincide). Here ``sample_size_for``
+      would return ``n_required = 0`` and ``n_collected >= 0`` would be trivially
+      true, so a zero-variance pre-sample would be mis-reported as "suficiente"
+      after only a couple of coincidentally-equal values.
+
+    Both cases fail CLOSED - an empty zero-observation stub (runway occupancy),
+    a single-observation pre-sample, or a degenerate zero-variance pre-sample is
+    never reported as "suficiente", matching ``docs/pendientes.md`` which
+    requires those gaps to be flagged ``insuficiente``. Categorical and
+    assumption variables are excluded (they get no report).
     """
     reports: list[SampleSizeReport] = []
     for variable in NUMERIC_VARIABLES:
         observations = observations_by_variable.get(variable, [])
         values = [o.value for o in observations if o.value is not None]
         n_collected = len(values)
-        if n_collected >= 2:
-            stddev = statistics.stdev([float(v) for v in values])
+        stddev = statistics.stdev([float(v) for v in values]) if n_collected >= 2 else None
+        if stddev is not None and stddev > 0.0:
             n_required = sample_size_for(stddev, error, confidence)
             sufficient = n_collected >= n_required
         else:
-            # Fewer than two observations: required n cannot be computed, so the
-            # pre-sample is undetermined and treated as NOT sufficient.
+            # Required n cannot be computed meaningfully: either fewer than two
+            # observations (no stddev) or a degenerate pre-sample whose stddev is
+            # not positive (all values coincide). Both are undetermined and
+            # treated as NOT sufficient, so a zero-variance pre-sample is never
+            # reported as enough data.
             n_required = N_REQUIRED_UNDETERMINED
             sufficient = False
         reports.append(

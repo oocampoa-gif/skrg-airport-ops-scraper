@@ -652,7 +652,7 @@ def cmd_sample_size(args: argparse.Namespace) -> int:
     print(f"Sample size (confidence={confidence}, error={error}):")
     for report in reports:
         status = "sufficient" if report.sufficient else "INSUFFICIENT"
-        required = "undetermined (n<2)" if report.undetermined else str(report.n_required)
+        required = "undetermined" if report.undetermined else str(report.n_required)
         print(
             f"  {report.variable}: collected {report.n_collected} / "
             f"required {required} ({status})."

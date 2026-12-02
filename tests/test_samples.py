@@ -398,3 +398,24 @@ def test_build_sample_size_report_single_observation_fails_closed() -> None:
     assert inter.n_collected == 1
     assert inter.n_required == N_REQUIRED_UNDETERMINED
     assert inter.sufficient is False
+
+
+def test_build_sample_size_report_zero_variance_fails_closed() -> None:
+    # A pre-sample with two or more observations but a degenerate (zero) stddev
+    # (all values coincide) must NOT read as sufficient. Without the guard
+    # sample_size_for returns n_required=0 and n_collected >= 0 is trivially
+    # true, re-opening the "required 0 (sufficient)" fail-open at the zero-
+    # variance boundary. Required-n stays undetermined and sufficient is False.
+    values = [10000.0, 10000.0]
+    assert statistics.stdev(values) == 0.0
+    obs = {
+        VAR_INTERARRIVAL: [
+            Observation(VAR_INTERARRIVAL, v, "seconds", SOURCE_HISTORICAL) for v in values
+        ]
+    }
+    reports = build_sample_size_report(obs, confidence=0.95, error=10.0)
+    inter = next(r for r in reports if r.variable == VAR_INTERARRIVAL)
+    assert inter.n_collected == 2
+    assert inter.n_required == N_REQUIRED_UNDETERMINED
+    assert inter.undetermined is True
+    assert inter.sufficient is False

@@ -406,6 +406,22 @@ def test_sample_size_from_fixture_flags_empty_stubs_insufficient(tmp_path, monke
         assert "INSUFFICIENT" in line
         assert "required 0" not in line
 
+    # The interdeparture fixture carries two identical values (stddev 0), a
+    # degenerate pre-sample. It must NOT read "required 0 (sufficient)": a
+    # zero-variance pre-sample is undetermined/INSUFFICIENT, just like n<2.
+    inter_line = next(ln for ln in out.splitlines() if "interdeparture_request_s" in ln)
+    assert "undetermined" in inter_line
+    assert "INSUFFICIENT" in inter_line
+    assert "required 0" not in inter_line
+
+    # Fail-open guard across EVERY numeric variable: no line may claim it needs
+    # zero observations, and none of the degenerate pre-samples may read
+    # "sufficient". This catches the fail-open pattern wherever it reappears.
+    sample_lines = [ln for ln in out.splitlines() if "collected" in ln]
+    for line in sample_lines:
+        assert "required 0 " not in line
+        assert not ("required 0 " in line and "(sufficient)" in line)
+
 
 def test_export_simul8_summary_labels_are_honest(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
@@ -436,3 +452,17 @@ def test_export_simul8_summary_labels_are_honest(tmp_path, monkeypatch, capsys):
     # taxi_in is now a real (track-derived) source with at least one observation.
     taxi_in_row = _row("taxi_in_s")
     assert "1 / pendiente" in taxi_in_row or "/ pendiente" in taxi_in_row
+
+    # interdeparture fixture has two identical values (stddev 0): a degenerate
+    # pre-sample. It must read pendiente/insuficiente, never "2 / 0" suficiente.
+    inter_row = _row("interdeparture_request_s")
+    assert "pendiente" in inter_row
+    assert "insuficiente" in inter_row
+    assert "/ 0" not in inter_row
+
+    # Honesty guard across the whole table: no numeric row may read a required-n
+    # of 0 nor be reported suficiente off a degenerate/empty pre-sample.
+    for line in summary.splitlines():
+        if not line.startswith("| ") or line.startswith("| Variable"):
+            continue
+        assert " / 0 |" not in line
