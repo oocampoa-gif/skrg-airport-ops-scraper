@@ -92,6 +92,22 @@ The OpenSky-derived source needs stored operations (run `collect-opensky` then `
 
 See [OpenSky Network](https://opensky-network.org/) and [FlightAware](https://www.flightaware.com/live/airport/SKRG) for the upstream sources.
 
+### Historical collection for a statistical sample
+
+A single `/states/all` snapshot only sees aircraft in the bounding box at that instant, which is not enough to build a statistical sample of SKRG operations across a full day. The historical collector (`src/skrg_ops/historical.py`) instead uses the OpenSky historical endpoints (`/flights/departure`, `/flights/arrival`, and the experimental `/tracks/all`) and accumulates raw flights day by day.
+
+`collect_historical(config, begin, end, ...)` splits the `[begin, end)` epoch range into per-UTC-day windows (OpenSky caps each `/flights/*` request to a 7-day window), fetches departures and arrivals for each day, and stores them in `historical_flights`. Collection is **incremental and resumable**: each completed `(kind, airport, day)` window is recorded in `collection_progress`, so re-running the same range skips days already stored and inserts no duplicate rows. Between requests it pauses to respect the rate limit, and on an HTTP 429 it backs off and retries a bounded number of times before surfacing a clear `OpenSkyError`; already-stored days are left intact so a re-run resumes.
+
+Live historical collection needs outbound network and OpenSky credentials, so it is a **manual step on a networked host**, not run in the sandbox:
+
+```bash
+export OPENSKY_USERNAME=your_user
+export OPENSKY_PASSWORD=your_pass
+# then call collect_historical(config, begin_epoch, end_epoch, store=store)
+```
+
+Offline, the collector is validated against committed **synthetic** fixtures in `tests/fixtures/` (`opensky_flights_departure_sample.json`, `opensky_flights_arrival_sample.json`, `opensky_tracks_sample.json`). These are hand-built to the real OpenSky `/flights/*` and `/tracks/all` shapes for SKRG; they are NOT live captures.
+
 ## Runway geometry from Google Maps coordinates
 
 You do not compute any distances by hand. Paste coordinates into `config.yaml` and let the code do the arithmetic (haversine great-circle distance).
@@ -114,6 +130,8 @@ All data is stored in a SQLite database (`data/skrg_ops.db` by default) and can 
 | Table | Contents |
 | --- | --- |
 | `state_vectors` | Raw ADS-B samples from OpenSky (position, altitude, velocity, on-ground flag, plus an ingest timestamp). |
+| `historical_flights` | Raw flights from the OpenSky historical `/flights/departure` and `/flights/arrival` endpoints (icao24, callsign, op type, first/last seen, estimated airports and distances, plus an ingest timestamp). A `UNIQUE (icao24, first_seen, last_seen, op_type)` constraint plus `INSERT OR IGNORE` keeps re-fetches idempotent. |
+| `collection_progress` | One row per completed `(kind, airport, window_begin, window_end)` collection window, so day-paged historical collection resumes without re-fetching days that are already stored. |
 | `operations` | Derived departures and arrivals with movement-start, takeoff/touchdown time, taxi-out seconds, and nearest runway end. |
 | `separations` | Separations between consecutive same-type operations. A `kind` column marks each row `temporal` (gap in seconds, `delta_seconds`) or `geometric` (great-circle distance in meters between runway-event positions, `delta_meters`). |
 | `delays` | Delay records: flight id, scheduled and actual times, delay minutes, source, status, operation type. |

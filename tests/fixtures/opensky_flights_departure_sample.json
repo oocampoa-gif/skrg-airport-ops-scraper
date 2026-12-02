@@ -1,0 +1,44 @@
+[
+  {
+    "icao24": "0a1b2c",
+    "firstSeen": 1700000000,
+    "estDepartureAirport": "SKRG",
+    "lastSeen": 1700003600,
+    "estArrivalAirport": "SKBO",
+    "callsign": "AVA123  ",
+    "estDepartureAirportHorizDistance": 1200,
+    "estDepartureAirportVertDistance": 30,
+    "estArrivalAirportHorizDistance": 900,
+    "estArrivalAirportVertDistance": 20,
+    "departureAirportCandidatesCount": 1,
+    "arrivalAirportCandidatesCount": 2
+  },
+  {
+    "icao24": "0a1b2d",
+    "firstSeen": 1700010000,
+    "estDepartureAirport": "SKRG",
+    "lastSeen": 1700013900,
+    "estArrivalAirport": "SKCL",
+    "callsign": "LAN456  ",
+    "estDepartureAirportHorizDistance": 800,
+    "estDepartureAirportVertDistance": 25,
+    "estArrivalAirportHorizDistance": 1500,
+    "estArrivalAirportVertDistance": 40,
+    "departureAirportCandidatesCount": 1,
+    "arrivalAirportCandidatesCount": 1
+  },
+  {
+    "icao24": "0a1b2e",
+    "firstSeen": 1700020000,
+    "estDepartureAirport": "SKRG",
+    "lastSeen": 1700024200,
+    "estArrivalAirport": null,
+    "callsign": null,
+    "estDepartureAirportHorizDistance": 1100,
+    "estDepartureAirportVertDistance": null,
+    "estArrivalAirportHorizDistance": null,
+    "estArrivalAirportVertDistance": null,
+    "departureAirportCandidatesCount": 2,
+    "arrivalAirportCandidatesCount": 0
+  }
+]

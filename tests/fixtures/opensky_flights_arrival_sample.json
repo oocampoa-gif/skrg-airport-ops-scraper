@@ -1,0 +1,30 @@
+[
+  {
+    "icao24": "0c0ffe",
+    "firstSeen": 1700001000,
+    "estDepartureAirport": "SKBO",
+    "lastSeen": 1700004800,
+    "estArrivalAirport": "SKRG",
+    "callsign": "AVA987  ",
+    "estDepartureAirportHorizDistance": 700,
+    "estDepartureAirportVertDistance": 15,
+    "estArrivalAirportHorizDistance": 1300,
+    "estArrivalAirportVertDistance": 35,
+    "departureAirportCandidatesCount": 1,
+    "arrivalAirportCandidatesCount": 1
+  },
+  {
+    "icao24": "0c0fff",
+    "firstSeen": 1700011000,
+    "estDepartureAirport": "SKCL",
+    "lastSeen": 1700014600,
+    "estArrivalAirport": "SKRG",
+    "callsign": "LAN654  ",
+    "estDepartureAirportHorizDistance": 1600,
+    "estDepartureAirportVertDistance": 45,
+    "estArrivalAirportHorizDistance": 950,
+    "estArrivalAirportVertDistance": 22,
+    "departureAirportCandidatesCount": 1,
+    "arrivalAirportCandidatesCount": 1
+  }
+]

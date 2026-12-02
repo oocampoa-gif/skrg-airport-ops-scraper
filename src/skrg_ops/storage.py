@@ -3,7 +3,11 @@
 Uses only the Python standard library (:mod:`sqlite3` and :mod:`csv`). The
 schema is shaped so the later features fit without migration:
 
-* ``state_vectors`` - raw ADS-B samples from OpenSky (FEAT-002).
+* ``state_vectors``       - raw ADS-B samples from OpenSky (FEAT-002).
+* ``historical_flights``  - raw flights from the OpenSky historical endpoints
+  (FEAT-002); ``INSERT OR IGNORE`` keeps collection idempotent/resumable.
+* ``collection_progress`` - per ``(kind, airport, window)`` completion markers
+  so day-paged historical collection resumes without re-fetching (FEAT-002).
 * ``operations``   - derived departures/arrivals with taxi-out (FEAT-003).
 * ``separations``  - temporal gaps between consecutive operations (FEAT-003).
 * ``delays``       - delay records from the decoupled delay sources (FEAT-004).
@@ -20,6 +24,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .historical import HistoricalFlight
 from .opensky import StateVector
 
 __all__ = [
@@ -99,6 +104,33 @@ CREATE TABLE IF NOT EXISTS state_vectors (
     ingest_ts INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS historical_flights (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    icao24 TEXT NOT NULL,
+    callsign TEXT,
+    op_type TEXT NOT NULL,
+    first_seen INTEGER,
+    last_seen INTEGER,
+    est_departure_airport TEXT,
+    est_arrival_airport TEXT,
+    est_departure_horiz_distance REAL,
+    est_arrival_horiz_distance REAL,
+    airport TEXT,
+    ingest_ts INTEGER NOT NULL,
+    UNIQUE (icao24, first_seen, last_seen, op_type)
+);
+
+CREATE TABLE IF NOT EXISTS collection_progress (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    airport TEXT NOT NULL,
+    window_begin INTEGER NOT NULL,
+    window_end INTEGER NOT NULL,
+    flights_fetched INTEGER,
+    completed_ts INTEGER,
+    UNIQUE (kind, airport, window_begin, window_end)
+);
+
 CREATE TABLE IF NOT EXISTS operations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     icao24 TEXT NOT NULL,
@@ -132,7 +164,14 @@ CREATE TABLE IF NOT EXISTS delays (
 );
 """
 
-_TABLES = ("state_vectors", "operations", "separations", "delays")
+_TABLES = (
+    "state_vectors",
+    "historical_flights",
+    "collection_progress",
+    "operations",
+    "separations",
+    "delays",
+)
 
 
 class Storage:
@@ -200,6 +239,88 @@ class Storage:
         )
         self.connection.commit()
         return len(rows)
+
+    def insert_historical_flights(
+        self, flights: Iterable[HistoricalFlight], ingest_ts: int
+    ) -> int:
+        """Insert historical flights idempotently; return newly inserted rows.
+
+        Uses ``INSERT OR IGNORE`` against the UNIQUE
+        ``(icao24, first_seen, last_seen, op_type)`` constraint so re-fetching a
+        day never duplicates rows. The returned count is the number of rows that
+        were actually added (already-present rows are skipped).
+        """
+        cursor = self.connection.cursor()
+        before = self._total_changes()
+        for flight in flights:
+            cursor.execute(
+                """
+                INSERT OR IGNORE INTO historical_flights (
+                    icao24, callsign, op_type, first_seen, last_seen,
+                    est_departure_airport, est_arrival_airport,
+                    est_departure_horiz_distance, est_arrival_horiz_distance,
+                    airport, ingest_ts
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    flight.icao24,
+                    flight.callsign,
+                    flight.op_type,
+                    flight.first_seen,
+                    flight.last_seen,
+                    flight.est_departure_airport,
+                    flight.est_arrival_airport,
+                    flight.est_departure_airport_horiz_distance,
+                    flight.est_arrival_airport_horiz_distance,
+                    flight.est_departure_airport
+                    if flight.op_type == "departure"
+                    else flight.est_arrival_airport,
+                    ingest_ts,
+                ),
+            )
+        self.connection.commit()
+        return self._total_changes() - before
+
+    def mark_window_complete(
+        self,
+        kind: str,
+        airport: str,
+        begin: int,
+        end: int,
+        flights_fetched: int,
+        completed_ts: int,
+    ) -> None:
+        """Record a ``(kind, airport, begin, end)`` collection window as done.
+
+        Idempotent: re-marking an already-complete window is ignored via the
+        UNIQUE ``(kind, airport, window_begin, window_end)`` constraint.
+        """
+        self.connection.execute(
+            """
+            INSERT OR IGNORE INTO collection_progress (
+                kind, airport, window_begin, window_end,
+                flights_fetched, completed_ts
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (kind, airport, begin, end, flights_fetched, completed_ts),
+        )
+        self.connection.commit()
+
+    def is_window_complete(self, kind: str, airport: str, begin: int, end: int) -> bool:
+        """Return whether a ``(kind, airport, begin, end)`` window was collected."""
+        cursor = self.connection.execute(
+            """
+            SELECT 1 FROM collection_progress
+            WHERE kind = ? AND airport = ? AND window_begin = ? AND window_end = ?
+            LIMIT 1
+            """,
+            (kind, airport, begin, end),
+        )
+        return cursor.fetchone() is not None
+
+    def _total_changes(self) -> int:
+        """Return the connection's cumulative changed-row counter."""
+        return int(self.connection.total_changes)
 
     def insert_operations(self, operations: Iterable[Operation]) -> list[int]:
         """Insert operations one by one; return their new row ids in order."""
