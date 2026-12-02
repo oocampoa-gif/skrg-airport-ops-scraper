@@ -1,0 +1,16 @@
+{
+  "_comment": "SYNTHETIC OpenSky /tracks/all FlightTrack fixture for an ARRIVING flight at SKRG, used to exercise real taxi-in derivation (samples.derive_taxi_in_from_tracks) fully offline. This is NOT live OpenSky data. Schema matches the real /tracks/all response: an object with icao24, startTime, endTime, callsign and a 'path' list where each waypoint is a 6-element positional array [time, latitude, longitude, baro_altitude, true_track, on_ground]. The trajectory is an approach to SKRG runway 19 (north threshold ~6.1803/-75.4232) followed by a landing roll-out and taxi to the commercial apron. Waypoints: two airborne descent samples, then an on_ground touchdown at t=1700050200 near the runway, then the ground roll/taxi passing the example stand used in tests (~6.1660/-75.4245 at t=1700050380) and continuing to the config.yaml commercial-apron gate G1 (~6.17106/-75.42706 at t=1700050560). derive_taxi_in_from_tracks measures touchdown -> first on-ground waypoint within the stand radius of a configured gate, so it yields a real, positive taxi-in for either gate configuration.",
+  "icao24": "c0ffe3",
+  "startTime": 1700050000,
+  "endTime": 1700050560,
+  "callsign": "LAN305  ",
+  "path": [
+    [1700050000, 6.1980, -75.4228, 900.0, 190.0, false],
+    [1700050120, 6.1870, -75.4231, 300.0, 190.0, false],
+    [1700050200, 6.1803, -75.4232, 0, 190.0, true],
+    [1700050300, 6.1735, -75.4250, 0, 200.0, true],
+    [1700050380, 6.1660, -75.4245, 0, 210.0, true],
+    [1700050480, 6.1690, -75.4262, 0, 250.0, true],
+    [1700050560, 6.17106, -75.42706, 0, 270.0, true]
+  ]
+}

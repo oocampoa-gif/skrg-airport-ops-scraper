@@ -1,0 +1,10 @@
+{
+  "_comment": "SYNTHETIC OpenSky /states/all sample whose state vectors carry the OPTIONAL ADS-B emitter 'category' field (positional index 17), used to exercise real aircraft_category derivation offline. This is NOT live OpenSky data. Schema matches the extended /states/all response: each entry is an 18-element positional array [icao24, callsign, origin_country, time_position, last_contact, longitude, latitude, baro_altitude, on_ground, velocity, true_track, vertical_rate, sensors(null), geo_altitude, squawk, spi, position_source, category]. category per the OpenSky docs: 2=Light, 3=Small, 4=Large, 6=Heavy; 0/1 carry no usable type and are intentionally included to confirm they are skipped. Aircraft are near SKRG (lat ~6.16, lon ~-75.42). derive_aircraft_category records one row per distinct icao24 with a usable category (first seen wins), giving a real, empirical category mix as a fifth source of randomness alongside the two historical inter-event variables, taxi-out and track-derived taxi-in.",
+  "time": 1700000000,
+  "states": [
+    ["ca7001", "AVA401  ", "Colombia", 1700000000, 1700000000, -75.4231, 6.1612, 0, true, 5.0, 12.5, 0, null, null, "7421", false, 0, 4],
+    ["ca7002", "LAN402  ", "Chile", 1700000000, 1700000000, -75.4195, 6.1702, 0, true, 6.0, 9.8, 0, null, null, "3102", false, 0, 3],
+    ["ca7003", "AAL403  ", "United States", 1700000000, 1700000000, -75.4210, 6.1650, 0, true, 4.0, 7.4, 0, null, null, "1200", false, 0, 6],
+    ["ca7004", "UNK404  ", "Colombia", 1700000000, 1700000000, -75.4220, 6.1660, 0, true, 3.0, 8.0, 0, null, null, "2000", false, 0, 0]
+  ]
+}

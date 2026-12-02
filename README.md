@@ -106,7 +106,7 @@ export OPENSKY_PASSWORD=your_pass
 # then call collect_historical(config, begin_epoch, end_epoch, store=store)
 ```
 
-Offline, the collector is validated against committed **synthetic** fixtures in `tests/fixtures/` (`opensky_flights_departure_sample.json`, `opensky_flights_arrival_sample.json`, `opensky_tracks_sample.json`). These are hand-built to the real OpenSky `/flights/*` and `/tracks/all` shapes for SKRG; they are NOT live captures.
+Offline, the collector is validated against committed **synthetic** fixtures in `tests/fixtures/` (`opensky_flights_departure_sample.json`, `opensky_flights_arrival_sample.json`, `opensky_tracks_sample.json`, `opensky_tracks_arrival_sample.json`, `opensky_category_states_sample.json`). These are hand-built to the real OpenSky `/flights/*`, `/tracks/all` and `/states/all` shapes for SKRG; they are NOT live captures.
 
 ## Pipeline de datos historicos para Simul8 (anexos A2/A3)
 
@@ -114,14 +114,15 @@ This pipeline turns real SKRG operations into the statistical inputs a Simul8 di
 
 The sources of randomness in the registry are:
 
-- `interarrival_landing_s`: time between consecutive landings (OpenSky historical arrivals).
-- `interdeparture_request_s`: time between consecutive departure requests (OpenSky historical departures).
-- `runway_occupancy_landing_s` and `runway_occupancy_takeoff_s`: runway occupancy for a landing and for a takeoff (derived from ADS-B).
-- `taxi_in_s` and `taxi_out_s`: taxi-in and taxi-out times (derived from ADS-B).
-- `aircraft_category`: aircraft emitter category mix (derived from ADS-B, categorical).
+- `interarrival_landing_s`: time between consecutive landings (OpenSky historical arrivals). **Real data.**
+- `interdeparture_request_s`: time between consecutive departure requests (OpenSky historical departures). **Real data.**
+- `taxi_out_s`: taxi-out time, first movement to start of takeoff roll (derived from ADS-B via `metrics`). **Real data.**
+- `taxi_in_s`: taxi-in time from touchdown to the stand, derived from the per-flight `/tracks/all` trajectory (`samples.derive_taxi_in_from_tracks`). **Real data.**
+- `aircraft_category`: aircraft emitter category mix (derived from the ADS-B emitter category field, categorical). **Real data when present.**
+- `runway_occupancy_landing_s` and `runway_occupancy_takeoff_s`: runway occupancy for a landing and a takeoff. Zero observations today (paired runway enter/exit instants not yet extracted); flagged `insuficiente`, see `docs/pendientes.md`.
 - `go_around_probability`: probability of a go-around, a declared assumption (see `docs/pendientes.md`).
 
-That is more than the five sources of randomness the rubric asks for. See `docs/pendientes.md` for the variables that currently yield zero observations and why they are flagged as gaps rather than presented as collected.
+Five variables carry REAL observations from the offline pipeline (interarrival, interdeparture, taxi-out, taxi-in and aircraft category), meeting the rubric's "at least five sources of randomness modeled from real data". The two runway-occupancy variables remain documented gaps rather than fabricated numbers; `derive-samples --from-fixture` populates exactly those five from the committed synthetic fixtures.
 
 ### Flujo de ejecucion real (maquina con red y cuenta OpenSky)
 
@@ -208,7 +209,7 @@ Each rubric item and annex maps to a concrete repository output:
 
 | Requisito | Puntos | Salida concreta del repositorio |
 | --- | --- | --- |
-| 5 o mas fuentes de aleatoriedad | - | The 8-variable `samples.VARIABLES` registry and the per-variable `observations_<variable>.csv` files from `derive-samples` / `export-simul8` (more than the 5 required; some are flagged as gaps in `docs/pendientes.md`). |
+| 5 o mas fuentes de aleatoriedad | - | The 8-variable `samples.VARIABLES` registry and the per-variable `observations_<variable>.csv` files from `derive-samples` / `export-simul8`. FIVE variables carry real observations (interarrival, interdeparture, taxi-out, taxi-in, aircraft category); the two runway-occupancy variables are flagged as gaps in `docs/pendientes.md`. |
 | Tamano de muestra | 20 | `sample-size` command and the `n recogido / n requerido` column of `data_summary.md` / `data_summary.csv`, using `n = (z * s / E)^2` (stdlib `statistics`). |
 | Estadistica descriptiva y graficos | 60 | The generated `descriptive_<variable>.R` scripts (summary, sd, quartiles, and a `hist_<variable>.png` histogram per variable). |
 | Ajuste de distribuciones y bondad de ajuste | 60 | The generated `fit_<variable>.R` scripts using `fitdistrplus` `fitdist` and `gofstat` (Kolmogorov-Smirnov, chi-square, Anderson-Darling). |
@@ -288,4 +289,4 @@ The package is designed to run with only the standard library so it works in a s
 - **Network and OpenSky account required.** Real `collect-historical` runs need outbound network and valid `OPENSKY_USERNAME` / `OPENSKY_PASSWORD` credentials. The sandbox has no reliable outbound network, so the whole pipeline is validated offline against committed synthetic fixtures (`--from-fixture`), never against live OpenSky calls.
 - **Distribution fitting and goodness-of-fit run in R, on your machine.** `export-r` writes the `.R` scripts as text; the repository does not run R. Run them yourself with `install.packages('fitdistrplus')` and `Rscript`. The descriptive scripts produce the summary, standard deviation, quartiles, and histograms (A3); the fit scripts produce the `fitdist` distribution fits and the `gofstat` goodness-of-fit (Kolmogorov-Smirnov, chi-square, Anderson-Darling).
 - **7-day cap, rate limiting, and resumable day-paging.** The OpenSky `/flights/*` endpoints are capped at about 7 days per request and are rate limited, so `collect-historical` pages the range per UTC day, pauses between requests, and backs off on HTTP 429. Each completed day is recorded, so re-running the same range resumes without re-fetching or duplicating already-stored days. Accumulate across multiple runs until `sample-size` reports each variable as sufficient.
-- **Variables without reliable data are declared, not fabricated.** Go-around probability and the partially-inferred aircraft category are declared assumptions, and `taxi_in_s` / `runway_occupancy_*` currently yield zero observations because the ADS-B detector records only a single runway-event instant, not paired enter/exit times. These are flagged as `insuficiente` / gaps in `data_summary.md`; see `docs/pendientes.md`. No real observations are invented for them.
+- **Variables without reliable data are declared, not fabricated.** Go-around probability is a declared assumption, and `runway_occupancy_landing_s` / `runway_occupancy_takeoff_s` currently yield zero observations because the ADS-B detector records only a single runway-event instant, not the paired enter/exit times a runway-occupancy needs. These are flagged as `suposicion` / `insuficiente` in `data_summary.md` (required-n shown as `pendiente`, never `0 / 0 suficiente`); see `docs/pendientes.md`. No real observations are invented for them. `taxi_in_s` IS derived from the `/tracks/all` trajectory, and `aircraft_category` is a measured empirical mix when the ADS-B category field is present, so both are reported with their real source and collected count rather than as assumptions.

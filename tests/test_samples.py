@@ -23,10 +23,11 @@ from skrg_ops.config import (
     TaxiTimeConfig,
     Threshold,
 )
-from skrg_ops.historical import parse_flights
+from skrg_ops.historical import parse_flights, parse_track
 from skrg_ops.opensky import StateVector, parse_states
 from skrg_ops.samples import (
     GO_AROUND_JUSTIFICATION,
+    N_REQUIRED_UNDETERMINED,
     NUMERIC_VARIABLES,
     SOURCE_ASSUMPTION,
     SOURCE_DERIVED_ADSB,
@@ -48,6 +49,7 @@ from skrg_ops.samples import (
     derive_interdeparture_request,
     derive_runway_occupancy,
     derive_taxi_in,
+    derive_taxi_in_from_tracks,
     derive_taxi_out,
     descriptive_stats,
     go_around_observations,
@@ -86,6 +88,11 @@ def _load_flights(name: str, op_type: str):
 def _load_states(name: str) -> list[StateVector]:
     payload = json.loads((FIXTURES / name).read_text(encoding="utf-8"))
     return parse_states(payload)
+
+
+def _load_track(name: str):
+    payload = json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+    return parse_track(payload)
 
 
 # ---------------------------------------------------------------------------
@@ -157,9 +164,10 @@ def test_taxi_out_reuses_metrics_and_matches_demo_track() -> None:
 # ---------------------------------------------------------------------------
 # Variables with no derivable data emit zero observations (never fabricated)
 # ---------------------------------------------------------------------------
-def test_taxi_in_and_occupancy_emit_zero_and_are_tagged() -> None:
+def test_taxi_in_snapshot_path_and_occupancy_emit_zero_and_are_tagged() -> None:
     states = _load_states("opensky_demo_track.json")
     config = _config()
+    # The instantaneous snapshot path still cannot measure taxi-in -> zero.
     assert derive_taxi_in(states, config) == []
     assert derive_runway_occupancy(states, config, "arrival") == []
     assert derive_runway_occupancy(states, config, "departure") == []
@@ -167,6 +175,51 @@ def test_taxi_in_and_occupancy_emit_zero_and_are_tagged() -> None:
     assert VARIABLES[VAR_TAXI_IN].source == SOURCE_DERIVED_ADSB
     assert VARIABLES[VAR_OCCUPANCY_LANDING].source == SOURCE_DERIVED_ADSB
     assert VARIABLES[VAR_OCCUPANCY_TAKEOFF].source == SOURCE_DERIVED_ADSB
+
+
+# ---------------------------------------------------------------------------
+# Taxi-in IS derived from /tracks/all trajectories (fifth real-data source)
+# ---------------------------------------------------------------------------
+def test_taxi_in_from_tracks_measures_touchdown_to_stand() -> None:
+    track = _load_track("opensky_tracks_arrival_sample.json")
+    config = _config()
+    observations = derive_taxi_in_from_tracks([track], config)
+    # Touchdown is the first airborne->ground flip at t=1700050200; the test
+    # config gate G1 sits at ~6.1660/-75.4245, reached on the ground roll at
+    # t=1700050380 -> taxi-in 180 s (the first on-ground waypoint within radius).
+    assert [o.value for o in observations] == [180.0]
+    obs = observations[0]
+    assert obs.variable == VAR_TAXI_IN
+    assert obs.unit == "seconds"
+    assert obs.source == SOURCE_DERIVED_ADSB
+    assert obs.flight_id == track.icao24
+    assert obs.ts == 1700050200
+
+
+def test_taxi_in_from_tracks_needs_a_touchdown() -> None:
+    # The departure-shaped track (ends airborne, no airborne->ground flip) yields
+    # nothing: taxi-in is never fabricated for a track without a landing.
+    track = _load_track("opensky_tracks_sample.json")
+    assert derive_taxi_in_from_tracks([track], _config()) == []
+
+
+def test_taxi_in_from_tracks_needs_a_gate_in_range() -> None:
+    # With no configured gate the stand instant is unknown -> zero observations.
+    config = _config()
+    no_gate = Config(
+        airport=config.airport,
+        bounding_box=config.bounding_box,
+        runway=RunwayConfig(
+            name=config.runway.name,
+            thresholds=config.runway.thresholds,
+            gates=[],
+        ),
+        separation=config.separation,
+        simulation=config.simulation,
+        sampling=config.sampling,
+    )
+    track = _load_track("opensky_tracks_arrival_sample.json")
+    assert derive_taxi_in_from_tracks([track], no_gate) == []
 
 
 def test_aircraft_category_zero_when_absent_in_demo_track() -> None:
@@ -322,10 +375,26 @@ def test_build_sample_size_report_sufficiency() -> None:
     assert VAR_GO_AROUND not in by_var
 
 
-def test_build_sample_size_report_thin_sample_is_insufficient_only_when_needed() -> None:
+def test_build_sample_size_report_empty_sample_fails_closed() -> None:
+    # Zero-observation stubs (runway occupancy, taxi-in before track extraction)
+    # must NOT read as sufficient: required-n is undetermined and the variable is
+    # reported NOT sufficient. This is the fix for the "0 / 0 (suficiente)" defect.
     reports = build_sample_size_report({}, confidence=0.95, error=10.0)
     for report in reports:
-        # No observations -> n_required 0, n_collected 0, trivially sufficient.
-        assert report.n_required == 0
         assert report.n_collected == 0
-        assert report.sufficient is True
+        assert report.n_required == N_REQUIRED_UNDETERMINED
+        assert report.undetermined is True
+        assert report.sufficient is False
+
+
+def test_build_sample_size_report_single_observation_fails_closed() -> None:
+    # A single observation has no computable stdev; required-n stays undetermined
+    # and the variable is NOT sufficient (fail closed), never trivially satisfied.
+    obs = {
+        VAR_INTERARRIVAL: [Observation(VAR_INTERARRIVAL, 42.0, "seconds", SOURCE_HISTORICAL)]
+    }
+    reports = build_sample_size_report(obs, confidence=0.95, error=10.0)
+    inter = next(r for r in reports if r.variable == VAR_INTERARRIVAL)
+    assert inter.n_collected == 1
+    assert inter.n_required == N_REQUIRED_UNDETERMINED
+    assert inter.sufficient is False

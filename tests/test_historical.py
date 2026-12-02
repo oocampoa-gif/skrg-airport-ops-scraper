@@ -40,6 +40,7 @@ from skrg_ops.historical import (
     collect_historical,
     fetch_flights,
     parse_flights,
+    parse_track,
 )
 from skrg_ops.opensky import OpenSkyError
 from skrg_ops.storage import Storage
@@ -47,6 +48,7 @@ from skrg_ops.storage import Storage
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 DEPARTURES_FIXTURE = FIXTURES / "opensky_flights_departure_sample.json"
 ARRIVALS_FIXTURE = FIXTURES / "opensky_flights_arrival_sample.json"
+TRACKS_ARRIVAL_FIXTURE = FIXTURES / "opensky_tracks_arrival_sample.json"
 
 # A two-day UTC-aligned range (begin at 1700000000 is 2023-11-14 22:13:20 UTC;
 # using midnight-aligned values keeps the per-day paging easy to reason about).
@@ -153,6 +155,33 @@ def test_parse_flights_maps_arrival_fields() -> None:
 
 def test_parse_flights_handles_null_payload() -> None:
     assert parse_flights(None, "departure") == []
+
+
+def test_parse_track_maps_waypoints() -> None:
+    payload = json.loads(TRACKS_ARRIVAL_FIXTURE.read_text(encoding="utf-8"))
+    track = parse_track(payload)
+    assert track is not None
+    assert track.icao24 == "c0ffe3"
+    assert track.start_time == 1700050000
+    assert track.end_time == 1700050560
+    assert track.callsign == "LAN305"
+    assert len(track.path) == 7
+    # First waypoint is airborne, the third is the on-ground touchdown.
+    assert track.path[0].on_ground is False
+    assert track.path[2].on_ground is True
+    assert track.path[2].time == 1700050200
+    assert track.path[2].latitude == 6.1803
+
+
+def test_parse_track_handles_null_payload() -> None:
+    assert parse_track(None) is None
+
+
+def test_parse_track_rejects_malformed_shape() -> None:
+    with pytest.raises(OpenSkyError):
+        parse_track([1, 2, 3])
+    with pytest.raises(OpenSkyError):
+        parse_track({"icao24": "x", "path": [[1, 2.0]]})  # waypoint too short
 
 
 def test_build_url_helpers() -> None:

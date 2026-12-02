@@ -64,9 +64,12 @@ __all__ = [
     "DEFAULT_AIRPORT",
     "MAX_WINDOW_SECONDS",
     "HistoricalFlight",
+    "Waypoint",
+    "FlightTrack",
     "build_flights_url",
     "build_track_url",
     "parse_flights",
+    "parse_track",
     "fetch_flights",
     "collect_historical",
 ]
@@ -188,6 +191,88 @@ def parse_flights(payload: Any, op_type: str) -> list[HistoricalFlight]:
             )
         )
     return flights
+
+
+@dataclass(frozen=True)
+class Waypoint:
+    """One waypoint of a ``/tracks/all`` trajectory (OpenSky ``Waypoint``).
+
+    Mirrors the positional array OpenSky returns per waypoint::
+
+        [time, latitude, longitude, baro_altitude, true_track, on_ground]
+
+    Any positional / altitude field may be ``None`` when OpenSky omits it.
+    """
+
+    time: int
+    latitude: float | None
+    longitude: float | None
+    baro_altitude: float | None
+    true_track: float | None
+    on_ground: bool
+
+
+@dataclass(frozen=True)
+class FlightTrack:
+    """A single aircraft trajectory from the OpenSky ``/tracks/all`` endpoint.
+
+    Fields mirror the OpenSky ``FlightTrack`` object: the transponder
+    ``icao24``, the ``start_time`` / ``end_time`` epoch bounds, the ``callsign``
+    (may be ``None``), and the ordered list of :class:`Waypoint` ``path``.
+    """
+
+    icao24: str
+    start_time: int | None
+    end_time: int | None
+    callsign: str | None
+    path: list[Waypoint]
+
+
+def parse_track(payload: Any) -> FlightTrack | None:
+    """Convert an OpenSky ``/tracks/all`` payload into a :class:`FlightTrack`.
+
+    *payload* is the decoded JSON value. OpenSky returns a single object with
+    ``icao24``, ``startTime``, ``endTime``, ``callsign`` and a ``path`` list of
+    ``[time, latitude, longitude, baro_altitude, true_track, on_ground]``
+    waypoint arrays, or ``null`` when no track exists. Returns ``None`` for a
+    ``null`` payload; raises :class:`~skrg_ops.opensky.OpenSkyError` on a
+    malformed shape (never a bare traceback).
+    """
+    if payload is None:
+        return None
+    if not isinstance(payload, dict):
+        raise OpenSkyError("OpenSky track payload is not an object")
+
+    raw_path = payload.get("path") or []
+    if not isinstance(raw_path, list):
+        raise OpenSkyError("OpenSky track 'path' is not a list")
+
+    waypoints: list[Waypoint] = []
+    for entry in raw_path:
+        if not isinstance(entry, (list, tuple)) or len(entry) < 6:
+            raise OpenSkyError("OpenSky track waypoint is not a 6-element array")
+        ts = _opt_int(entry[0])
+        if ts is None:
+            # A waypoint with no time cannot anchor a duration; skip it.
+            continue
+        waypoints.append(
+            Waypoint(
+                time=ts,
+                latitude=_opt_float(entry[1]),
+                longitude=_opt_float(entry[2]),
+                baro_altitude=_opt_float(entry[3]),
+                true_track=_opt_float(entry[4]),
+                on_ground=bool(entry[5]),
+            )
+        )
+
+    return FlightTrack(
+        icao24=str(payload.get("icao24")),
+        start_time=_opt_int(payload.get("startTime")),
+        end_time=_opt_int(payload.get("endTime")),
+        callsign=_opt_str(payload.get("callsign")),
+        path=waypoints,
+    )
 
 
 def build_flights_url(kind: str, airport: str, begin: int, end: int) -> str:

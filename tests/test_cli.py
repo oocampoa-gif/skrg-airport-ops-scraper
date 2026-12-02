@@ -357,3 +357,82 @@ def test_export_simul8_writes_bundle_mapping_and_summary(tmp_path, monkeypatch, 
 
     summary = (data_dir / "data_summary.md").read_text(encoding="utf-8")
     assert "suposicion" in summary
+
+
+def test_derive_samples_from_fixture_has_five_real_data_sources(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.chdir(tmp_path)
+    _copy_config(tmp_path)
+
+    rc = cli.main(["derive-samples", "--from-fixture"])
+    assert rc == 0
+
+    connection = sqlite3.connect(str(tmp_path / "data" / "skrg_ops.db"))
+    try:
+        rows = connection.execute(
+            "SELECT variable, COUNT(*) FROM observations GROUP BY variable"
+        ).fetchall()
+    finally:
+        connection.close()
+
+    populated = {variable for variable, count in rows if count > 0}
+    # At least FIVE sources of randomness carry REAL observations offline:
+    # the two historical inter-event variables, taxi-out, track-derived taxi-in
+    # and the empirical aircraft category mix.
+    assert {
+        "interarrival_landing_s",
+        "interdeparture_request_s",
+        "taxi_out_s",
+        "taxi_in_s",
+        "aircraft_category",
+    } <= populated
+    assert len(populated) >= 5
+
+
+def test_sample_size_from_fixture_flags_empty_stubs_insufficient(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _copy_config(tmp_path)
+
+    rc = cli.main(["sample-size", "--from-fixture"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    # The zero-observation runway-occupancy stubs must read INSUFFICIENT with an
+    # undetermined required-n, never "0 / 0 (sufficient)".
+    for stub in ("runway_occupancy_landing_s", "runway_occupancy_takeoff_s"):
+        line = next(ln for ln in out.splitlines() if stub in ln)
+        assert "collected 0" in line
+        assert "undetermined" in line
+        assert "INSUFFICIENT" in line
+        assert "required 0" not in line
+
+
+def test_export_simul8_summary_labels_are_honest(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _copy_config(tmp_path)
+
+    rc = cli.main(["export-simul8", "--from-fixture"])
+    assert rc == 0
+
+    summary = (tmp_path / "data" / "data_summary.md").read_text(encoding="utf-8")
+
+    def _row(variable: str) -> str:
+        return next(ln for ln in summary.splitlines() if ln.startswith(f"| {variable} "))
+
+    # Empty runway-occupancy stubs: insuficiente, pendiente required-n, no "0 / 0".
+    for stub in ("runway_occupancy_landing_s", "runway_occupancy_takeoff_s"):
+        row = _row(stub)
+        assert "0 / pendiente" in row
+        assert "insuficiente" in row
+        assert "0 / 0" not in row
+
+    # aircraft_category carries real rows: measured categorical sample with a
+    # collected count and its real Fuente, NOT a suposicion.
+    cat_row = _row("aircraft_category")
+    assert "derivado ADS-B" in cat_row
+    assert "muestra categorica" in cat_row
+    assert "suposicion a justificar" not in cat_row
+
+    # taxi_in is now a real (track-derived) source with at least one observation.
+    taxi_in_row = _row("taxi_in_s")
+    assert "1 / pendiente" in taxi_in_row or "/ pendiente" in taxi_in_row

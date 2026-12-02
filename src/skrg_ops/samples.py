@@ -35,7 +35,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from .config import Config
-from .historical import HistoricalFlight
+from .geometry import haversine
+from .historical import FlightTrack, HistoricalFlight
 from .metrics import ARRIVAL, DEPARTURE, detect_operations
 from .opensky import StateVector
 
@@ -61,12 +62,15 @@ __all__ = [
     "Observation",
     "DescriptiveStats",
     "SampleSizeReport",
+    "N_REQUIRED_UNDETERMINED",
     "CATEGORY_LABELS",
     "category_label",
     "derive_interarrival_landing",
     "derive_interdeparture_request",
     "derive_taxi_out",
     "derive_taxi_in",
+    "derive_taxi_in_from_tracks",
+    "DEFAULT_STAND_RADIUS_M",
     "derive_runway_occupancy",
     "derive_aircraft_category",
     "go_around_observations",
@@ -276,9 +280,23 @@ class DescriptiveStats:
     max: float | None
 
 
+#: Sentinel for :attr:`SampleSizeReport.n_required` when the required sample
+#: size cannot be computed yet (fewer than two observations, so no stdev). It is
+#: NOT zero: zero would read as "no data needed", which is the opposite of the
+#: truth for an empty or single-observation pre-sample.
+N_REQUIRED_UNDETERMINED = -1
+
+
 @dataclass(frozen=True)
 class SampleSizeReport:
-    """Required vs collected sample size for one numeric variable."""
+    """Required vs collected sample size for one numeric variable.
+
+    ``n_required`` is :data:`N_REQUIRED_UNDETERMINED` (``-1``) when it cannot be
+    computed because the pre-sample has fewer than two observations (no
+    computable standard deviation). In that case ``sufficient`` is ``False`` and
+    :attr:`undetermined` is ``True`` - a thin or empty pre-sample is reported as
+    NOT sufficient (fail closed), never as trivially satisfied.
+    """
 
     variable: str
     n_required: int
@@ -286,6 +304,11 @@ class SampleSizeReport:
     sufficient: bool
     confidence: float
     error: float
+
+    @property
+    def undetermined(self) -> bool:
+        """``True`` when the required sample size could not be computed (n<2)."""
+        return self.n_required == N_REQUIRED_UNDETERMINED
 
 
 # ---------------------------------------------------------------------------
@@ -385,24 +408,124 @@ def derive_taxi_out(states: Sequence[StateVector], config: Config) -> list[Obser
     return observations
 
 
+# Distance (meters) within which a surface waypoint is treated as "at a stand".
+# SKRG gates sit a few hundred meters off the taxiways; 400 m comfortably covers
+# the apron area without reaching the runway, so the first on-ground waypoint
+# inside this radius of a configured gate marks arrival at the stand.
+DEFAULT_STAND_RADIUS_M = 400.0
+
+
 def derive_taxi_in(states: Sequence[StateVector], config: Config) -> list[Observation]:
-    """Taxi-in observations from ADS-B touchdown to arrival at the stand.
+    """Taxi-in observations from the instantaneous ADS-B snapshots: ZERO, by design.
 
     Taxi-in needs a measured touchdown AND a later "at stand" instant. The
     :class:`skrg_ops.storage.Operation` records produced by
     :func:`skrg_ops.metrics.detect_operations` carry a touchdown timestamp for
     arrivals but NO stand-arrival timestamp (the detector does not model the
-    gate), so taxi-in cannot be measured from the current ADS-B pipeline without
-    fabricating the stand instant. This function therefore emits ZERO
-    observations and relies on the registry ``derived_adsb`` tag to flag that
-    richer ground tracks are required. Kept as an explicit, documented stub so
-    FEAT-004 can list the variable as pending rather than missing.
+    gate), so taxi-in cannot be measured from the instantaneous ``/states/all``
+    pipeline without fabricating the stand instant. This function therefore
+    emits ZERO observations; real taxi-in is derived instead from per-flight
+    ``/tracks/all`` trajectories by :func:`derive_taxi_in_from_tracks`, which the
+    deriver prefers whenever track data is available.
 
-    *states* and *config* are accepted for a uniform call signature with the
-    other ADS-B derivers even though no observations are produced yet.
+    Kept as an explicit, documented stub so the variable is listed as pending
+    (not missing) when only snapshot states are on hand. *states* and *config*
+    are accepted for a uniform call signature with the other ADS-B derivers.
     """
     _ = (states, config)
     return []
+
+
+def _nearest_gate_distance_m(lat: float, lon: float, config: Config) -> float | None:
+    """Return meters to the nearest configured gate, or ``None`` if none exist."""
+    gates = config.runway.gates
+    if not gates:
+        return None
+    return min(haversine(lat, lon, gate.lat, gate.lon) for gate in gates)
+
+
+def derive_taxi_in_from_tracks(
+    tracks: Iterable[FlightTrack],
+    config: Config,
+    stand_radius_m: float = DEFAULT_STAND_RADIUS_M,
+) -> list[Observation]:
+    """Taxi-in observations derived from per-flight ``/tracks/all`` trajectories.
+
+    Taxi-in is the ground roll from touchdown to arrival at the stand. Each
+    :class:`~skrg_ops.historical.FlightTrack` carries a time-ordered ``path`` of
+    :class:`~skrg_ops.historical.Waypoint` samples with an ``on_ground`` flag and
+    a position, which is exactly the paired-instant data the instantaneous
+    snapshot pipeline lacks. The honest heuristic used here is:
+
+    * **Touchdown** is the first waypoint whose ``on_ground`` flips from
+      ``False`` (airborne) to ``True``, i.e. the measured landing instant. A
+      track that never leaves the ground (a pure surface / departure track) has
+      no such transition and contributes nothing.
+    * **Arrival at the stand** is the first on-ground waypoint AT OR AFTER
+      touchdown that lies within *stand_radius_m* of a configured gate
+      (:data:`DEFAULT_STAND_RADIUS_M`). This reuses
+      :func:`skrg_ops.geometry.haversine` via the configured gate positions
+      rather than inventing a stand location. If no on-ground waypoint reaches a
+      gate (the trajectory stops short, or no gates are configured), the track
+      contributes nothing - the stand instant is never fabricated.
+
+    The taxi-in value is ``stand_time - touchdown_time``; non-positive results
+    (degenerate ordering) are dropped. Tracks without positions on the relevant
+    waypoints are skipped. Nothing is fabricated: a track that does not clearly
+    show touchdown followed by a stand arrival yields zero rows.
+    """
+    observations: list[Observation] = []
+    for track in tracks:
+        touchdown = _touchdown_waypoint_time(track)
+        if touchdown is None:
+            continue
+        touchdown_ts, touchdown_index = touchdown
+        stand_ts = _first_stand_waypoint_time(
+            track, touchdown_index, config, stand_radius_m
+        )
+        if stand_ts is None:
+            continue
+        delta = float(stand_ts - touchdown_ts)
+        if delta <= 0:
+            continue
+        observations.append(
+            Observation(
+                variable=VAR_TAXI_IN,
+                value=delta,
+                unit=UNIT_SECONDS,
+                source=SOURCE_DERIVED_ADSB,
+                flight_id=track.icao24,
+                ts=touchdown_ts,
+            )
+        )
+    return observations
+
+
+def _touchdown_waypoint_time(track: FlightTrack) -> tuple[int, int] | None:
+    """Return (touchdown epoch, path index) for the first airborne->ground flip."""
+    path = track.path
+    for index in range(1, len(path)):
+        if not path[index - 1].on_ground and path[index].on_ground:
+            return (path[index].time, index)
+    return None
+
+
+def _first_stand_waypoint_time(
+    track: FlightTrack,
+    touchdown_index: int,
+    config: Config,
+    stand_radius_m: float,
+) -> int | None:
+    """Return the epoch of the first on-ground waypoint at/near a gate after touchdown."""
+    for waypoint in track.path[touchdown_index:]:
+        if not waypoint.on_ground:
+            continue
+        if waypoint.latitude is None or waypoint.longitude is None:
+            continue
+        distance = _nearest_gate_distance_m(waypoint.latitude, waypoint.longitude, config)
+        if distance is not None and distance <= stand_radius_m:
+            return waypoint.time
+    return None
 
 
 def derive_runway_occupancy(
@@ -559,11 +682,16 @@ def build_sample_size_report(
     For each numeric variable (``VariableSpec.numeric``) the required ``n`` is
     computed from the pre-sample standard deviation of its observations via
     :func:`sample_size_for`; ``n_collected`` is the count of numeric
-    observations and ``sufficient`` is ``n_collected >= n_required``. Variables
-    with fewer than two observations (no computable stdev) report
-    ``n_required = 0`` and are trivially insufficient unless already empty-safe,
-    so a thin pre-sample is reported rather than crashing. Categorical and
-    assumption variables are excluded.
+    observations and ``sufficient`` is ``n_collected >= n_required``.
+
+    Variables with fewer than two observations have no computable standard
+    deviation, so the required ``n`` is UNDETERMINED: such a variable reports
+    ``n_required = N_REQUIRED_UNDETERMINED`` (``-1``) and ``sufficient = False``.
+    This fails CLOSED - an empty zero-observation stub (runway occupancy,
+    taxi-in before track extraction) or a single-observation pre-sample is never
+    reported as "suficiente", matching ``docs/pendientes.md`` which requires
+    those gaps to be flagged ``insuficiente``. Categorical and assumption
+    variables are excluded (they get no report).
     """
     reports: list[SampleSizeReport] = []
     for variable in NUMERIC_VARIABLES:
@@ -573,14 +701,18 @@ def build_sample_size_report(
         if n_collected >= 2:
             stddev = statistics.stdev([float(v) for v in values])
             n_required = sample_size_for(stddev, error, confidence)
+            sufficient = n_collected >= n_required
         else:
-            n_required = 0
+            # Fewer than two observations: required n cannot be computed, so the
+            # pre-sample is undetermined and treated as NOT sufficient.
+            n_required = N_REQUIRED_UNDETERMINED
+            sufficient = False
         reports.append(
             SampleSizeReport(
                 variable=variable,
                 n_required=n_required,
                 n_collected=n_collected,
-                sufficient=n_collected >= n_required,
+                sufficient=sufficient,
                 confidence=confidence,
                 error=error,
             )

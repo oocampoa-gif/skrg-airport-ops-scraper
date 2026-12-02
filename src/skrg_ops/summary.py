@@ -26,6 +26,7 @@ from .samples import (
     SOURCE_DERIVED_ADSB,
     SOURCE_HISTORICAL,
     VARIABLES,
+    Observation,
     SampleSizeReport,
     VariableSpec,
 )
@@ -57,6 +58,11 @@ _SOURCE_LABELS: dict[str, str] = {
 _STATUS_SUFFICIENT = "suficiente"
 _STATUS_INSUFFICIENT = "insuficiente"
 _STATUS_ASSUMPTION = "suposicion a justificar"
+# Measured categorical variable (e.g. aircraft_category) with real observations:
+# it is NOT an assumption, it is an empirical categorical sample.
+_STATUS_CATEGORICAL_MEASURED = "muestra categorica"
+# Required-n display when the sample is too thin to compute it (n<2).
+_SAMPLE_UNDETERMINED = "pendiente"
 
 
 def source_label(source: str) -> str:
@@ -64,13 +70,29 @@ def source_label(source: str) -> str:
     return _SOURCE_LABELS.get(source, source)
 
 
+def _counts_by_variable(
+    observations: Iterable[Observation] | None,
+) -> dict[str, int]:
+    """Count observations per variable from a flat iterable (empty when ``None``)."""
+    counts: dict[str, int] = {}
+    if observations is None:
+        return counts
+    for obs in observations:
+        counts[obs.variable] = counts.get(obs.variable, 0) + 1
+    return counts
+
+
 def _rows(
     reports: Iterable[SampleSizeReport],
+    observations: Iterable[Observation] | None = None,
 ) -> list[list[str]]:
     report_by_variable: dict[str, SampleSizeReport] = {r.variable: r for r in reports}
+    counts = _counts_by_variable(observations)
     rows: list[list[str]] = []
     for variable, spec in VARIABLES.items():
-        rows.append(_row_for(variable, spec, report_by_variable.get(variable)))
+        rows.append(
+            _row_for(variable, spec, report_by_variable.get(variable), counts.get(variable, 0))
+        )
     return rows
 
 
@@ -78,17 +100,22 @@ def _row_for(
     variable: str,
     spec: VariableSpec,
     report: SampleSizeReport | None,
+    collected: int,
 ) -> list[str]:
     fuente = source_label(spec.source)
     if spec.source == SOURCE_ASSUMPTION:
+        # A declared assumption (go-around): never measured, always flagged.
         sample = "-"
         estado = _STATUS_ASSUMPTION
     elif report is None:
-        # Numeric-but-unreported should not happen, categorical lands here.
-        sample = "-"
-        estado = _STATUS_ASSUMPTION if not spec.numeric else _STATUS_INSUFFICIENT
+        # Categorical measured variable (no numeric sample-size report). Show the
+        # real collected count and reflect its real source: if it carries real
+        # observations it is a measured categorical sample, NOT a suposicion.
+        sample = f"{collected} / -"
+        estado = _STATUS_CATEGORICAL_MEASURED if collected > 0 else _STATUS_INSUFFICIENT
     else:
-        sample = f"{report.n_collected} / {report.n_required}"
+        required = _SAMPLE_UNDETERMINED if report.undetermined else str(report.n_required)
+        sample = f"{report.n_collected} / {required}"
         estado = _STATUS_SUFFICIENT if report.sufficient else _STATUS_INSUFFICIENT
     return [variable, spec.description, fuente, spec.unit, sample, estado]
 
@@ -96,14 +123,20 @@ def _row_for(
 def generate_summary_markdown(
     reports: Iterable[SampleSizeReport],
     include_justification: bool = True,
+    observations: Iterable[Observation] | None = None,
 ) -> str:
     """Return the data summary as a GitHub-flavoured markdown table.
 
-    One row per registry variable. When *include_justification* is true a note
-    with :data:`skrg_ops.samples.GO_AROUND_JUSTIFICATION` is appended so the
+    One row per registry variable. *observations* (a flat iterable of
+    :class:`~skrg_ops.samples.Observation`) supplies the collected count for
+    categorical variables, which have no numeric sample-size report; pass it so
+    ``aircraft_category`` shows how many category rows were observed and is
+    labelled a measured categorical sample rather than a suposicion. When
+    *include_justification* is true a note with
+    :data:`skrg_ops.samples.GO_AROUND_JUSTIFICATION` is appended so the
     go-around assumption is justified inline in the deliverable.
     """
-    rows = _rows(reports)
+    rows = _rows(reports, observations)
     lines = ["# Resumen de variables de entrada (fuentes de aleatoriedad)", ""]
     lines.append("| " + " | ".join(SUMMARY_COLUMNS) + " |")
     lines.append("| " + " | ".join("---" for _ in SUMMARY_COLUMNS) + " |")
@@ -121,11 +154,18 @@ def generate_summary_markdown(
     return "\n".join(lines) + "\n"
 
 
-def generate_summary_csv(reports: Iterable[SampleSizeReport]) -> str:
-    """Return the data summary as CSV text (same rows as the markdown table)."""
+def generate_summary_csv(
+    reports: Iterable[SampleSizeReport],
+    observations: Iterable[Observation] | None = None,
+) -> str:
+    """Return the data summary as CSV text (same rows as the markdown table).
+
+    *observations* supplies the collected count for categorical variables, as in
+    :func:`generate_summary_markdown`.
+    """
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(SUMMARY_COLUMNS)
-    for row in _rows(reports):
+    for row in _rows(reports, observations):
         writer.writerow(row)
     return buffer.getvalue()

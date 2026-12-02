@@ -31,7 +31,13 @@ from .config import Config, load_config
 from .delays import DelaySourceError, OpenSkyDerivedDelaySource, SampleDelaySource, get_delay_source
 from .exports import export_observation_csvs
 from .geometry import distances_from_config
-from .historical import HistoricalFlight, collect_historical, parse_flights
+from .historical import (
+    FlightTrack,
+    HistoricalFlight,
+    collect_historical,
+    parse_flights,
+    parse_track,
+)
 from .metrics import (
     ARRIVAL,
     DEPARTURE,
@@ -63,6 +69,7 @@ from .samples import (
     derive_interdeparture_request,
     derive_runway_occupancy,
     derive_taxi_in,
+    derive_taxi_in_from_tracks,
     derive_taxi_out,
     go_around_observations,
 )
@@ -123,6 +130,27 @@ _FLIGHTS_ARRIVAL_FIXTURE = (
     / "tests"
     / "fixtures"
     / "opensky_flights_arrival_sample.json"
+)
+
+# Committed synthetic ``/tracks/all`` arrival trajectory fixture. Unlike the
+# instantaneous snapshots it carries the paired touchdown + stand-arrival
+# instants that real taxi-in derivation needs, so derive-samples --from-fixture
+# produces a real taxi-in sample offline.
+_TRACKS_ARRIVAL_FIXTURE = (
+    Path(__file__).resolve().parents[2]
+    / "tests"
+    / "fixtures"
+    / "opensky_tracks_arrival_sample.json"
+)
+
+# Committed synthetic snapshot carrying the OpenSky ADS-B emitter category field,
+# so aircraft_category derives a real empirical category mix offline (the demo
+# track omits the optional category field by design).
+_CATEGORY_STATES_FIXTURE = (
+    Path(__file__).resolve().parents[2]
+    / "tests"
+    / "fixtures"
+    / "opensky_category_states_sample.json"
 )
 
 
@@ -435,23 +463,51 @@ def _row_to_historical_flight(row: sqlite3.Row) -> HistoricalFlight:
     )
 
 
+def _load_fixture_tracks() -> list[FlightTrack]:
+    """Load the committed ``/tracks/all`` arrival fixture as a FlightTrack list."""
+    payload = json.loads(_TRACKS_ARRIVAL_FIXTURE.read_text(encoding="utf-8"))
+    track = parse_track(payload)
+    return [track] if track is not None else []
+
+
+def _load_fixture_sample_states() -> list[StateVector]:
+    """ADS-B states for the sample-derivation fixture path.
+
+    Combines the multi-sample demo trajectory (which drives taxi-out and the
+    operation detector) with the committed category-bearing snapshot (which
+    drives the empirical aircraft_category mix), so the offline run populates
+    both the ground-movement variables AND the categorical source.
+    """
+    states = _load_fixture_states(_DEMO_TRACK_FIXTURE)
+    states.extend(_load_fixture_states(_CATEGORY_STATES_FIXTURE))
+    return states
+
+
 def _derive_all_observations(
     flights: list[HistoricalFlight],
     states: list[StateVector],
     config: Config,
+    tracks: list[FlightTrack] | None = None,
 ) -> dict[str, list[Observation]]:
-    """Derive every registry variable's observations from flights + ADS-B states.
+    """Derive every registry variable's observations from flights, states, tracks.
 
-    Reuses the FEAT-003 derivation functions. Variables the current data cannot
-    populate (taxi-in, runway occupancy) return zero observations by design, and
-    go-around is never derived; the result still has an entry for every registry
-    variable so downstream exports mirror the registry.
+    Reuses the FEAT-003 derivation functions. Taxi-in is derived from per-flight
+    ``/tracks/all`` trajectories (``tracks``) when any are supplied, which gives
+    a FIFTH real-data source alongside the two historical inter-event variables,
+    taxi-out and aircraft category; without tracks it stays an empty, documented
+    gap. Runway occupancy remains a zero-observation gap pending paired
+    enter/exit instants, and go-around is never derived. The result still has an
+    entry for every registry variable so downstream exports mirror the registry.
     """
+    tracks = tracks or []
     observations: dict[str, list[Observation]] = {name: [] for name in VARIABLES}
     observations[VAR_INTERARRIVAL] = derive_interarrival_landing(flights)
     observations[VAR_INTERDEPARTURE] = derive_interdeparture_request(flights)
     observations[VAR_TAXI_OUT] = derive_taxi_out(states, config)
-    observations[VAR_TAXI_IN] = derive_taxi_in(states, config)
+    if tracks:
+        observations[VAR_TAXI_IN] = derive_taxi_in_from_tracks(tracks, config)
+    else:
+        observations[VAR_TAXI_IN] = derive_taxi_in(states, config)
     observations[VAR_OCCUPANCY_LANDING] = derive_runway_occupancy(states, config, ARRIVAL)
     observations[VAR_OCCUPANCY_TAKEOFF] = derive_runway_occupancy(states, config, DEPARTURE)
     observations[VAR_AIRCRAFT_CATEGORY] = derive_aircraft_category(states)
@@ -529,9 +585,11 @@ def cmd_derive_samples(args: argparse.Namespace) -> int:
     """
     config = _load_config(args.config)
 
+    tracks: list[FlightTrack] = []
     if args.from_fixture:
         flights = _load_fixture_flights()
-        states = _load_fixture_states(_DEMO_TRACK_FIXTURE)
+        states = _load_fixture_sample_states()
+        tracks = _load_fixture_tracks()
     else:
         with Storage(args.db) as store:
             store.create_schema()
@@ -547,7 +605,7 @@ def cmd_derive_samples(args: argparse.Namespace) -> int:
             )
             return 1
 
-    observations = _derive_all_observations(flights, states, config)
+    observations = _derive_all_observations(flights, states, config, tracks)
     reports = build_sample_size_report(
         observations, config.sampling.confidence, config.sampling.error
     )
@@ -578,8 +636,9 @@ def cmd_sample_size(args: argparse.Namespace) -> int:
 
     if args.from_fixture:
         flights = _load_fixture_flights()
-        states = _load_fixture_states(_DEMO_TRACK_FIXTURE)
-        observations = _derive_all_observations(flights, states, config)
+        states = _load_fixture_sample_states()
+        tracks = _load_fixture_tracks()
+        observations = _derive_all_observations(flights, states, config, tracks)
     else:
         with Storage(args.db) as store:
             store.create_schema()
@@ -593,9 +652,10 @@ def cmd_sample_size(args: argparse.Namespace) -> int:
     print(f"Sample size (confidence={confidence}, error={error}):")
     for report in reports:
         status = "sufficient" if report.sufficient else "INSUFFICIENT"
+        required = "undetermined (n<2)" if report.undetermined else str(report.n_required)
         print(
             f"  {report.variable}: collected {report.n_collected} / "
-            f"required {report.n_required} ({status})."
+            f"required {required} ({status})."
         )
     return 0
 
@@ -641,8 +701,9 @@ def cmd_export_simul8(args: argparse.Namespace) -> int:
 
     if args.from_fixture:
         flights = _load_fixture_flights()
-        states = _load_fixture_states(_DEMO_TRACK_FIXTURE)
-        observations = _derive_all_observations(flights, states, config)
+        states = _load_fixture_sample_states()
+        tracks = _load_fixture_tracks()
+        observations = _derive_all_observations(flights, states, config, tracks)
     else:
         with Storage(args.db) as store:
             store.create_schema()
@@ -657,10 +718,15 @@ def cmd_export_simul8(args: argparse.Namespace) -> int:
 
     bundle_paths = write_simul8_bundle(observations, export_root)
 
+    flat_observations = [obs for obs_list in observations.values() for obs in obs_list]
     summary_md_path = export_root / "data_summary.md"
     summary_csv_path = export_root / "data_summary.csv"
-    summary_md_path.write_text(generate_summary_markdown(reports), encoding="utf-8")
-    summary_csv_path.write_text(generate_summary_csv(reports), encoding="utf-8")
+    summary_md_path.write_text(
+        generate_summary_markdown(reports, observations=flat_observations), encoding="utf-8"
+    )
+    summary_csv_path.write_text(
+        generate_summary_csv(reports, observations=flat_observations), encoding="utf-8"
+    )
 
     print(f"Wrote Simul8 bundle + data summary into {args.export_dir}:")
     for path in bundle_paths:
