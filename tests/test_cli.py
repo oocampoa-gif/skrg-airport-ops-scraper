@@ -33,7 +33,18 @@ def test_help_lists_all_subcommands(capsys):
         cli.main(["--help"])
     assert excinfo.value.code == 0
     out = capsys.readouterr().out
-    for command in ("geometry", "collect-opensky", "derive-metrics", "collect-delays", "demo"):
+    for command in (
+        "geometry",
+        "collect-opensky",
+        "derive-metrics",
+        "collect-delays",
+        "demo",
+        "collect-historical",
+        "derive-samples",
+        "sample-size",
+        "export-r",
+        "export-simul8",
+    ):
         assert command in out
 
 
@@ -217,3 +228,132 @@ def test_collect_opensky_offline_degrades_gracefully(tmp_path, monkeypatch, caps
     assert rc == 1  # no network, but no crash
     out = capsys.readouterr().out
     assert "OpenSky" in out
+
+
+# ---------------------------------------------------------------------------
+# FEAT-004: historical collection, sample derivation, R / Simul8 exports.
+# ---------------------------------------------------------------------------
+def test_collect_historical_from_fixture_offline(tmp_path, monkeypatch, capsys):
+    import sqlite3
+
+    monkeypatch.chdir(tmp_path)
+    _copy_config(tmp_path)
+
+    rc = cli.main(["collect-historical", "--from-fixture"])
+    assert rc == 0
+
+    connection = sqlite3.connect(str(tmp_path / "data" / "skrg_ops.db"))
+    try:
+        count = connection.execute("SELECT COUNT(*) FROM historical_flights").fetchone()[0]
+    finally:
+        connection.close()
+    assert count == 5  # 3 departures + 2 arrivals from the fixtures
+
+
+def test_collect_historical_without_network_degrades_gracefully(tmp_path, monkeypatch, capsys):
+    from skrg_ops.opensky import OpenSkyError
+
+    monkeypatch.chdir(tmp_path)
+    _copy_config(tmp_path)
+
+    def fail_collect(*_args, **_kwargs):
+        raise OpenSkyError("Could not reach OpenSky (offline sandbox)")
+
+    monkeypatch.setattr(cli, "collect_historical", fail_collect)
+
+    rc = cli.main(["collect-historical", "--begin", "1699920000", "--end", "1699923600"])
+    assert rc == 1  # non-zero, but no traceback
+    out = capsys.readouterr().out
+    assert "OpenSky" in out
+    assert "Traceback" not in out
+
+
+def test_derive_samples_from_fixture_creates_per_variable_csvs(tmp_path, monkeypatch, capsys):
+    import sqlite3
+
+    from skrg_ops.exports import observation_csv_name
+    from skrg_ops.samples import VARIABLES
+
+    monkeypatch.chdir(tmp_path)
+    _copy_config(tmp_path)
+
+    rc = cli.main(["derive-samples", "--from-fixture"])
+    assert rc == 0
+
+    for variable in VARIABLES:
+        csv_path = tmp_path / "data" / observation_csv_name(variable)
+        assert csv_path.exists(), variable
+
+    connection = sqlite3.connect(str(tmp_path / "data" / "skrg_ops.db"))
+    try:
+        obs_count = connection.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+        size_count = connection.execute("SELECT COUNT(*) FROM sample_size").fetchone()[0]
+    finally:
+        connection.close()
+    assert obs_count >= 1
+    assert size_count >= 1
+
+
+def test_sample_size_from_fixture_prints_and_stores(tmp_path, monkeypatch, capsys):
+    import sqlite3
+
+    monkeypatch.chdir(tmp_path)
+    _copy_config(tmp_path)
+
+    rc = cli.main(["sample-size", "--from-fixture", "--confidence", "0.95", "--error", "10"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Sample size" in out
+    assert "taxi_out_s" in out
+
+    connection = sqlite3.connect(str(tmp_path / "data" / "skrg_ops.db"))
+    try:
+        size_count = connection.execute("SELECT COUNT(*) FROM sample_size").fetchone()[0]
+    finally:
+        connection.close()
+    assert size_count >= 1
+
+
+def test_export_r_generates_descriptive_and_fit_scripts(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _copy_config(tmp_path)
+
+    rc = cli.main(["export-r"])
+    assert rc == 0
+
+    data_dir = tmp_path / "data"
+    descriptive = list(data_dir.glob("descriptive_*.R"))
+    fits = list(data_dir.glob("fit_*.R"))
+    assert descriptive, "export-r must write descriptive scripts"
+    assert fits, "export-r must write fit scripts"
+
+    fit_text = (data_dir / "fit_interarrival_landing_s.R").read_text(encoding="utf-8")
+    assert "library(fitdistrplus)" in fit_text
+    assert "fitdist(" in fit_text
+    assert "gofstat(" in fit_text
+
+    desc_text = (data_dir / "descriptive_taxi_out_s.R").read_text(encoding="utf-8")
+    assert "read.csv(" in desc_text
+    assert "hist(" in desc_text
+
+
+def test_export_simul8_writes_bundle_mapping_and_summary(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _copy_config(tmp_path)
+
+    rc = cli.main(["export-simul8", "--from-fixture"])
+    assert rc == 0
+
+    data_dir = tmp_path / "data"
+    assert (data_dir / "simul8_mapping.md").exists()
+    assert (data_dir / "data_summary.md").exists()
+    assert (data_dir / "data_summary.csv").exists()
+    assert list(data_dir.glob("observations_*.csv")), "per-variable CSVs must exist"
+
+    mapping = (data_dir / "simul8_mapping.md").read_text(encoding="utf-8")
+    assert "llegadas" in mapping
+    assert "servicio de pista" in mapping
+    assert "operaciones por hora" in mapping
+
+    summary = (data_dir / "data_summary.md").read_text(encoding="utf-8")
+    assert "suposicion" in summary

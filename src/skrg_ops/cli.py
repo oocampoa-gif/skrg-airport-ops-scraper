@@ -29,7 +29,9 @@ from pathlib import Path
 from . import __version__
 from .config import Config, load_config
 from .delays import DelaySourceError, OpenSkyDerivedDelaySource, SampleDelaySource, get_delay_source
+from .exports import export_observation_csvs
 from .geometry import distances_from_config
+from .historical import HistoricalFlight, collect_historical, parse_flights
 from .metrics import (
     ARRIVAL,
     DEPARTURE,
@@ -42,7 +44,31 @@ from .metrics import (
     wait_times,
 )
 from .opensky import OpenSkyError, StateVector, collect, parse_states
+from .rscript import candidate_distributions, generate_descriptive_r, generate_fit_r
+from .samples import (
+    NUMERIC_VARIABLES,
+    VAR_AIRCRAFT_CATEGORY,
+    VAR_GO_AROUND,
+    VAR_INTERARRIVAL,
+    VAR_INTERDEPARTURE,
+    VAR_OCCUPANCY_LANDING,
+    VAR_OCCUPANCY_TAKEOFF,
+    VAR_TAXI_IN,
+    VAR_TAXI_OUT,
+    VARIABLES,
+    Observation,
+    build_sample_size_report,
+    derive_aircraft_category,
+    derive_interarrival_landing,
+    derive_interdeparture_request,
+    derive_runway_occupancy,
+    derive_taxi_in,
+    derive_taxi_out,
+    go_around_observations,
+)
+from .simul8 import write_simul8_bundle
 from .storage import Storage
+from .summary import generate_summary_csv, generate_summary_markdown
 
 
 @dataclass
@@ -82,6 +108,21 @@ _OPENSKY_FIXTURE = (
 # separations, and non-zero runway utilization. See its "_comment".
 _DEMO_TRACK_FIXTURE = (
     Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "opensky_demo_track.json"
+)
+
+# Committed historical ``/flights/*`` fixtures (FEAT-002 shape). Used by the
+# historical subcommands with --from-fixture so the whole path runs offline.
+_FLIGHTS_DEPARTURE_FIXTURE = (
+    Path(__file__).resolve().parents[2]
+    / "tests"
+    / "fixtures"
+    / "opensky_flights_departure_sample.json"
+)
+_FLIGHTS_ARRIVAL_FIXTURE = (
+    Path(__file__).resolve().parents[2]
+    / "tests"
+    / "fixtures"
+    / "opensky_flights_arrival_sample.json"
 )
 
 
@@ -360,6 +401,275 @@ def _opensky_delay_inputs(
     return operations, schedules
 
 
+# ---------------------------------------------------------------------------
+# FEAT-004: historical collection, sample derivation, R / Simul8 exports.
+# ---------------------------------------------------------------------------
+def _load_fixture_flights() -> list[HistoricalFlight]:
+    """Load the committed departure + arrival flight fixtures as HistoricalFlight."""
+    flights: list[HistoricalFlight] = []
+    for path, kind in (
+        (_FLIGHTS_DEPARTURE_FIXTURE, DEPARTURE),
+        (_FLIGHTS_ARRIVAL_FIXTURE, ARRIVAL),
+    ):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        flights.extend(parse_flights(payload, kind))
+    return flights
+
+
+def _row_to_historical_flight(row: sqlite3.Row) -> HistoricalFlight:
+    """Rebuild a HistoricalFlight from a stored ``historical_flights`` row."""
+    return HistoricalFlight(
+        icao24=row["icao24"],
+        first_seen=row["first_seen"],
+        est_departure_airport=row["est_departure_airport"],
+        last_seen=row["last_seen"],
+        est_arrival_airport=row["est_arrival_airport"],
+        callsign=row["callsign"],
+        est_departure_airport_horiz_distance=row["est_departure_horiz_distance"],
+        est_departure_airport_vert_distance=None,
+        est_arrival_airport_horiz_distance=row["est_arrival_horiz_distance"],
+        est_arrival_airport_vert_distance=None,
+        departure_airport_candidates_count=None,
+        arrival_airport_candidates_count=None,
+        op_type=row["op_type"],
+    )
+
+
+def _derive_all_observations(
+    flights: list[HistoricalFlight],
+    states: list[StateVector],
+    config: Config,
+) -> dict[str, list[Observation]]:
+    """Derive every registry variable's observations from flights + ADS-B states.
+
+    Reuses the FEAT-003 derivation functions. Variables the current data cannot
+    populate (taxi-in, runway occupancy) return zero observations by design, and
+    go-around is never derived; the result still has an entry for every registry
+    variable so downstream exports mirror the registry.
+    """
+    observations: dict[str, list[Observation]] = {name: [] for name in VARIABLES}
+    observations[VAR_INTERARRIVAL] = derive_interarrival_landing(flights)
+    observations[VAR_INTERDEPARTURE] = derive_interdeparture_request(flights)
+    observations[VAR_TAXI_OUT] = derive_taxi_out(states, config)
+    observations[VAR_TAXI_IN] = derive_taxi_in(states, config)
+    observations[VAR_OCCUPANCY_LANDING] = derive_runway_occupancy(states, config, ARRIVAL)
+    observations[VAR_OCCUPANCY_TAKEOFF] = derive_runway_occupancy(states, config, DEPARTURE)
+    observations[VAR_AIRCRAFT_CATEGORY] = derive_aircraft_category(states)
+    observations[VAR_GO_AROUND] = go_around_observations()
+    return observations
+
+
+def _observations_from_store(store: Storage) -> dict[str, list[Observation]]:
+    """Rebuild observations grouped by variable from the ``observations`` table."""
+    grouped: dict[str, list[Observation]] = {name: [] for name in VARIABLES}
+    for row in store.fetch_all("observations"):
+        obs = Observation(
+            variable=row["variable"],
+            value=row["value"],
+            unit=row["unit"],
+            source=row["source"],
+            flight_id=row["flight_id"],
+            ts=row["ts"],
+            category=row["category"],
+        )
+        grouped.setdefault(obs.variable, []).append(obs)
+    return grouped
+
+
+def cmd_collect_historical(args: argparse.Namespace) -> int:
+    """Collect historical SKRG flights over a date range (FEAT-002).
+
+    With ``--from-fixture`` the whole path runs offline from the committed
+    departure/arrival flight fixtures. Without it, live collection is attempted
+    and, offline, degrades gracefully: a clear OpenSkyError message and a
+    non-zero exit code, never a traceback (mirrors ``collect-opensky``).
+    """
+    config = _load_config(args.config)
+
+    if args.from_fixture:
+        flights = _load_fixture_flights()
+        with Storage(args.db) as store:
+            store.create_schema()
+            inserted = store.insert_historical_flights(flights, ingest_ts=int(time.time()))
+        print(
+            f"Stored {inserted} historical flight(s) from committed fixtures into {args.db}."
+        )
+        return 0
+
+    try:
+        begin = int(args.begin)
+        end = int(args.end)
+    except (TypeError, ValueError):
+        print("collect-historical requires integer epoch --begin and --end.")
+        return 2
+
+    kinds = tuple(k.strip() for k in args.kinds.split(",") if k.strip())
+    try:
+        with Storage(args.db) as store:
+            inserted = collect_historical(config, begin, end, kinds=kinds, store=store)
+    except OpenSkyError as exc:
+        print(f"Could not collect historical flights from OpenSky: {exc}")
+        print(
+            "Tip: pass --from-fixture to run the historical path offline from "
+            "the committed flight fixtures."
+        )
+        return 1
+
+    print(f"Stored {inserted} new historical flight(s) into {args.db}.")
+    return 0
+
+
+def cmd_derive_samples(args: argparse.Namespace) -> int:
+    """Derive per-variable observations + sample-size report and export CSVs.
+
+    Reads stored ``historical_flights`` (and, with ``--from-fixture``, the
+    committed flight fixtures + demo ADS-B track) to derive every registry
+    variable, stores the observations and the sample-size report, and writes one
+    CSV per variable into the export dir.
+    """
+    config = _load_config(args.config)
+
+    if args.from_fixture:
+        flights = _load_fixture_flights()
+        states = _load_fixture_states(_DEMO_TRACK_FIXTURE)
+    else:
+        with Storage(args.db) as store:
+            store.create_schema()
+            flight_rows = store.fetch_all("historical_flights")
+            state_rows = store.fetch_all("state_vectors")
+        flights = [_row_to_historical_flight(row) for row in flight_rows]
+        states = [_row_to_state(row) for row in state_rows]
+        if not flights and not states:
+            print(
+                "No stored historical flights or state vectors found. Run "
+                "'collect-historical' / 'collect-opensky' first, or pass "
+                "--from-fixture to derive from the committed samples."
+            )
+            return 1
+
+    observations = _derive_all_observations(flights, states, config)
+    reports = build_sample_size_report(
+        observations, config.sampling.confidence, config.sampling.error
+    )
+
+    flat = [obs for obs_list in observations.values() for obs in obs_list]
+    with Storage(args.db) as store:
+        store.create_schema()
+        stored = store.insert_observations(flat)
+        store.insert_sample_size(reports, computed_ts=int(time.time()))
+
+    paths = export_observation_csvs(observations, args.export_dir)
+    print(f"Derived and stored {stored} observation(s) across {len(VARIABLES)} variable(s).")
+    for path in paths:
+        print(f"  CSV export: {path}")
+    return 0
+
+
+def cmd_sample_size(args: argparse.Namespace) -> int:
+    """Print and store the required-vs-collected sample size per numeric variable.
+
+    With ``--from-fixture`` observations are derived on the fly; otherwise they
+    are read from the ``observations`` table (so run ``derive-samples`` first).
+    ``--confidence`` / ``--error`` override the config defaults.
+    """
+    config = _load_config(args.config)
+    confidence = args.confidence if args.confidence is not None else config.sampling.confidence
+    error = args.error if args.error is not None else config.sampling.error
+
+    if args.from_fixture:
+        flights = _load_fixture_flights()
+        states = _load_fixture_states(_DEMO_TRACK_FIXTURE)
+        observations = _derive_all_observations(flights, states, config)
+    else:
+        with Storage(args.db) as store:
+            store.create_schema()
+            observations = _observations_from_store(store)
+
+    reports = build_sample_size_report(observations, confidence, error)
+    with Storage(args.db) as store:
+        store.create_schema()
+        store.insert_sample_size(reports, computed_ts=int(time.time()))
+
+    print(f"Sample size (confidence={confidence}, error={error}):")
+    for report in reports:
+        status = "sufficient" if report.sufficient else "INSUFFICIENT"
+        print(
+            f"  {report.variable}: collected {report.n_collected} / "
+            f"required {report.n_required} ({status})."
+        )
+    return 0
+
+
+def cmd_export_r(args: argparse.Namespace) -> int:
+    """Generate the descriptive + distribution-fit .R scripts into the export dir.
+
+    One descriptive script per registry variable and one fit script per numeric
+    variable that has fittable candidate distributions. R is NEVER executed; the
+    scripts are written as text for the user to run with fitdistrplus.
+    """
+    export_root = Path(args.export_dir)
+    export_root.mkdir(parents=True, exist_ok=True)
+
+    written: list[str] = []
+    for variable in VARIABLES:
+        desc_path = export_root / f"descriptive_{variable}.R"
+        desc_path.write_text(generate_descriptive_r(variable), encoding="utf-8")
+        written.append(str(desc_path))
+
+    for variable in NUMERIC_VARIABLES:
+        if not candidate_distributions(variable):
+            continue
+        fit_path = export_root / f"fit_{variable}.R"
+        fit_path.write_text(generate_fit_r(variable), encoding="utf-8")
+        written.append(str(fit_path))
+
+    print(f"Generated {len(written)} R script(s) in {args.export_dir}:")
+    for path in written:
+        print(f"  R script: {path}")
+    return 0
+
+
+def cmd_export_simul8(args: argparse.Namespace) -> int:
+    """Write the Simul8 CSV bundle + mapping markdown + the data summary.
+
+    With ``--from-fixture`` observations are derived from the committed samples;
+    otherwise they are read from the ``observations`` table (run
+    ``derive-samples`` first). Writes per-variable CSVs, ``simul8_mapping.md``,
+    the data summary markdown and CSV.
+    """
+    config = _load_config(args.config)
+
+    if args.from_fixture:
+        flights = _load_fixture_flights()
+        states = _load_fixture_states(_DEMO_TRACK_FIXTURE)
+        observations = _derive_all_observations(flights, states, config)
+    else:
+        with Storage(args.db) as store:
+            store.create_schema()
+            observations = _observations_from_store(store)
+
+    reports = build_sample_size_report(
+        observations, config.sampling.confidence, config.sampling.error
+    )
+
+    export_root = Path(args.export_dir)
+    export_root.mkdir(parents=True, exist_ok=True)
+
+    bundle_paths = write_simul8_bundle(observations, export_root)
+
+    summary_md_path = export_root / "data_summary.md"
+    summary_csv_path = export_root / "data_summary.csv"
+    summary_md_path.write_text(generate_summary_markdown(reports), encoding="utf-8")
+    summary_csv_path.write_text(generate_summary_csv(reports), encoding="utf-8")
+
+    print(f"Wrote Simul8 bundle + data summary into {args.export_dir}:")
+    for path in bundle_paths:
+        print(f"  {path}")
+    print(f"  {summary_md_path}")
+    print(f"  {summary_csv_path}")
+    return 0
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     """Run the full pipeline offline from committed fixtures."""
     config = _load_config(args.config)
@@ -468,6 +778,79 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_common(demo)
     demo.set_defaults(func=cmd_demo)
+
+    collect_hist = subparsers.add_parser(
+        "collect-historical",
+        help="collect historical SKRG flights over a date range from OpenSky",
+    )
+    add_common(collect_hist)
+    collect_hist.add_argument("--begin", help="window start as epoch seconds")
+    collect_hist.add_argument("--end", help="window end as epoch seconds")
+    collect_hist.add_argument(
+        "--kinds",
+        default="departure,arrival",
+        help="comma-separated flight kinds to collect (default: departure,arrival)",
+    )
+    collect_hist.add_argument(
+        "--tracks",
+        action="store_true",
+        help="(reserved) also fetch per-flight tracks; not used offline",
+    )
+    collect_hist.add_argument(
+        "--from-fixture",
+        action="store_true",
+        help="run the whole historical path offline from committed flight fixtures",
+    )
+    collect_hist.set_defaults(func=cmd_collect_historical)
+
+    derive_samples = subparsers.add_parser(
+        "derive-samples",
+        help="derive per-variable observations + sample-size and export CSVs",
+    )
+    add_common(derive_samples)
+    derive_samples.add_argument(
+        "--from-fixture",
+        action="store_true",
+        help="derive from the committed flight fixtures + demo track instead of storage",
+    )
+    derive_samples.set_defaults(func=cmd_derive_samples)
+
+    sample_size = subparsers.add_parser(
+        "sample-size",
+        help="print and store required-vs-collected sample size per variable",
+    )
+    add_common(sample_size)
+    sample_size.add_argument(
+        "--confidence", type=float, default=None, help="confidence level (default: config)"
+    )
+    sample_size.add_argument(
+        "--error", type=float, default=None, help="absolute margin of error (default: config)"
+    )
+    sample_size.add_argument(
+        "--from-fixture",
+        action="store_true",
+        help="derive observations from the committed samples instead of storage",
+    )
+    sample_size.set_defaults(func=cmd_sample_size)
+
+    export_r = subparsers.add_parser(
+        "export-r",
+        help="generate descriptive + distribution-fit .R scripts (R never run)",
+    )
+    add_common(export_r)
+    export_r.set_defaults(func=cmd_export_r)
+
+    export_simul8 = subparsers.add_parser(
+        "export-simul8",
+        help="write the Simul8 CSV bundle + mapping + data summary",
+    )
+    add_common(export_simul8)
+    export_simul8.add_argument(
+        "--from-fixture",
+        action="store_true",
+        help="derive observations from the committed samples instead of storage",
+    )
+    export_simul8.set_defaults(func=cmd_export_simul8)
 
     return parser
 
