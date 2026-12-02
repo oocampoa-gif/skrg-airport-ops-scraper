@@ -108,6 +108,125 @@ export OPENSKY_PASSWORD=your_pass
 
 Offline, the collector is validated against committed **synthetic** fixtures in `tests/fixtures/` (`opensky_flights_departure_sample.json`, `opensky_flights_arrival_sample.json`, `opensky_tracks_sample.json`). These are hand-built to the real OpenSky `/flights/*` and `/tracks/all` shapes for SKRG; they are NOT live captures.
 
+## Pipeline de datos historicos para Simul8 (anexos A2/A3)
+
+This pipeline turns real SKRG operations into the statistical inputs a Simul8 discrete-event model needs: per-variable observation samples, the required sample size per variable, the R scripts that produce descriptive statistics and distribution fits with goodness-of-fit, and the Simul8 CSV bundle with its variable-to-distribution mapping. The `src/skrg_ops/samples.py` `VARIABLES` registry is the single source of truth for the variable list, so every output below is driven by it.
+
+The sources of randomness in the registry are:
+
+- `interarrival_landing_s`: time between consecutive landings (OpenSky historical arrivals).
+- `interdeparture_request_s`: time between consecutive departure requests (OpenSky historical departures).
+- `runway_occupancy_landing_s` and `runway_occupancy_takeoff_s`: runway occupancy for a landing and for a takeoff (derived from ADS-B).
+- `taxi_in_s` and `taxi_out_s`: taxi-in and taxi-out times (derived from ADS-B).
+- `aircraft_category`: aircraft emitter category mix (derived from ADS-B, categorical).
+- `go_around_probability`: probability of a go-around, a declared assumption (see `docs/pendientes.md`).
+
+That is more than the five sources of randomness the rubric asks for. See `docs/pendientes.md` for the variables that currently yield zero observations and why they are flagged as gaps rather than presented as collected.
+
+### Flujo de ejecucion real (maquina con red y cuenta OpenSky)
+
+The whole historical path is validated offline in the sandbox with `--from-fixture`, but the REAL run needs outbound network and an OpenSky account. Run these steps on a networked host.
+
+1. Create a virtual environment and install the optional extras:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt   # PyYAML + requests, only for live use
+```
+
+2. Export your OpenSky credentials. Never commit them; keep them in the environment or an untracked `.env`:
+
+```bash
+export OPENSKY_USERNAME=your_user
+export OPENSKY_PASSWORD=your_pass
+```
+
+3. Collect historical flights over a date range. `collect-historical` takes `--begin` and `--end` as epoch seconds. Obtain them with `date` (the example below is a single UTC day):
+
+```bash
+BEGIN=$(date -u -d '2024-03-01 00:00:00' +%s)   # macOS: date -j -f '%Y-%m-%d %H:%M:%S' '2024-03-01 00:00:00' +%s
+END=$(date -u -d '2024-03-02 00:00:00' +%s)
+PYTHONPATH=src python3 -m skrg_ops collect-historical --begin "$BEGIN" --end "$END"
+```
+
+Then collect across several days by widening the range and re-running. The OpenSky `/flights/*` endpoints are capped at about 7 days per request and are rate limited, so the collector pages the range per UTC day, pauses between requests, and backs off on HTTP 429. Collection is **incremental and resumable**: each completed `(kind, airport, day)` window is recorded, so re-running the same or an overlapping range skips days already stored and inserts no duplicate rows. Re-run until each variable reaches its required sample size:
+
+```bash
+BEGIN=$(date -u -d '2024-03-01 00:00:00' +%s)
+END=$(date -u -d '2024-03-08 00:00:00' +%s)
+PYTHONPATH=src python3 -m skrg_ops collect-historical --begin "$BEGIN" --end "$END"
+# re-run the same command later to resume and accumulate more days
+```
+
+`--kinds` defaults to `departure,arrival`; narrow it if you only want one direction. `--tracks` is reserved and not used offline.
+
+4. Derive the per-variable observation samples and the CSV bundle from what is stored, then check required vs collected sample size per variable:
+
+```bash
+PYTHONPATH=src python3 -m skrg_ops derive-samples
+PYTHONPATH=src python3 -m skrg_ops sample-size --confidence 0.95 --error 10
+```
+
+`sample-size` defaults to the `confidence` and `error` in `config.yaml` (0.95 and 10 seconds); override them per run with the flags above. It prints, per numeric variable, `collected N / required M` and whether the sample is sufficient, so you know whether to collect more days.
+
+5. Generate the R scripts and run them in R. The repository never runs R: `export-r` writes the scripts as text and you execute them on a machine with R:
+
+```bash
+PYTHONPATH=src python3 -m skrg_ops export-r
+# then, on a machine with R installed:
+Rscript -e "install.packages('fitdistrplus')"   # once
+cd data && Rscript descriptive_taxi_out_s.R      # descriptive stats + histogram (A3)
+cd data && Rscript fit_taxi_out_s.R              # distribution fit + goodness-of-fit (A3)
+```
+
+`export-r` writes one `descriptive_<variable>.R` (summary, sd, quartiles, and a `hist_<variable>.png` histogram) and one `fit_<variable>.R` (candidate `fitdist` fits plus `gofstat` with Kolmogorov-Smirnov, chi-square, and Anderson-Darling) per variable in the registry.
+
+6. Produce the Simul8 bundle and the variable-to-distribution mapping, plus the summary table:
+
+```bash
+PYTHONPATH=src python3 -m skrg_ops export-simul8
+```
+
+This writes the per-variable `observations_<variable>.csv` files, `simul8_mapping.md` (variable, CSV, candidate distribution, where it is used in Simul8, which performance measure it feeds, and how to paste the fitted parameters), `data_summary.md`, and `data_summary.csv`.
+
+All outputs land in the export directory (`data/` by default; override with `--export-dir`). The whole `data/` directory is gitignored, so collected data and generated artifacts are never committed.
+
+To rehearse the full chain offline from committed fixtures, replace the networked step with fixtures and keep the rest the same. `collect-historical`, `derive-samples`, `sample-size`, and `export-simul8` all accept `--from-fixture`; `export-r` reads whatever observations are already stored:
+
+```bash
+PYTHONPATH=src python3 -m skrg_ops collect-historical --from-fixture
+PYTHONPATH=src python3 -m skrg_ops derive-samples --from-fixture
+PYTHONPATH=src python3 -m skrg_ops sample-size --from-fixture
+PYTHONPATH=src python3 -m skrg_ops export-r
+PYTHONPATH=src python3 -m skrg_ops export-simul8 --from-fixture
+```
+
+### Mapeo rubrica / anexos a las salidas del repositorio
+
+Each rubric item and annex maps to a concrete repository output:
+
+| Requisito | Puntos | Salida concreta del repositorio |
+| --- | --- | --- |
+| 5 o mas fuentes de aleatoriedad | - | The 8-variable `samples.VARIABLES` registry and the per-variable `observations_<variable>.csv` files from `derive-samples` / `export-simul8` (more than the 5 required; some are flagged as gaps in `docs/pendientes.md`). |
+| Tamano de muestra | 20 | `sample-size` command and the `n recogido / n requerido` column of `data_summary.md` / `data_summary.csv`, using `n = (z * s / E)^2` (stdlib `statistics`). |
+| Estadistica descriptiva y graficos | 60 | The generated `descriptive_<variable>.R` scripts (summary, sd, quartiles, and a `hist_<variable>.png` histogram per variable). |
+| Ajuste de distribuciones y bondad de ajuste | 60 | The generated `fit_<variable>.R` scripts using `fitdistrplus` `fitdist` and `gofstat` (Kolmogorov-Smirnov, chi-square, Anderson-Darling). |
+| Tabla resumen | 20 | `data_summary.md` and `data_summary.csv` from `export-simul8`. |
+| Anexo A2 (datos para Simul8) | - | The `observations_<variable>.csv` bundle plus `simul8_mapping.md` from `export-simul8`. |
+| Anexo A3 (ajuste de datos en R) | - | The two sets of generated scripts (`descriptive_<variable>.R` and `fit_<variable>.R`) and the outputs they produce when run in R. |
+
+### Medidas de desempeno de la simulacion y sus entradas
+
+The Simul8 model reports these performance measures; each is fed by specific collected inputs (see the `Medidas de desempeno` column of `simul8_mapping.md`):
+
+- **Retraso promedio (average delay):** fed by `taxi_in_s`, `taxi_out_s`, and the `go_around_probability` assumption.
+- **Tiempos de espera de cola de aterrizaje (landing queue wait):** fed by `interarrival_landing_s` and `runway_occupancy_landing_s`.
+- **Tiempos de espera de cola de despegue (takeoff queue wait):** fed by `interdeparture_request_s` and `runway_occupancy_takeoff_s`.
+- **Utilizacion de pista (runway utilization):** fed by `runway_occupancy_landing_s` and `runway_occupancy_takeoff_s` (and the `aircraft_category` mix via separation).
+- **Longitud promedia de cola (average queue length):** fed by `interarrival_landing_s` and `interdeparture_request_s` against the runway-service times.
+- **Operaciones por hora (operations per hour):** fed by `interarrival_landing_s` and `interdeparture_request_s`.
+
 ## Runway geometry from Google Maps coordinates
 
 You do not compute any distances by hand. Paste coordinates into `config.yaml` and let the code do the arithmetic (haversine great-circle distance).
@@ -163,3 +282,10 @@ The package is designed to run with only the standard library so it works in a s
 - `config.yaml` is parsed by a bundled minimal YAML loader (PyYAML is optional).
 - Metric and parsing logic is validated against committed JSON fixtures of real-shaped OpenSky responses, never live calls.
 - Live collection commands (`collect-opensky`, `collect-delays --source flightaware`) still run, but when the network is unavailable they print an actionable message and exit non-zero rather than crashing. Run them on a networked host for real data.
+
+### Historical pipeline for Simul8
+
+- **Network and OpenSky account required.** Real `collect-historical` runs need outbound network and valid `OPENSKY_USERNAME` / `OPENSKY_PASSWORD` credentials. The sandbox has no reliable outbound network, so the whole pipeline is validated offline against committed synthetic fixtures (`--from-fixture`), never against live OpenSky calls.
+- **Distribution fitting and goodness-of-fit run in R, on your machine.** `export-r` writes the `.R` scripts as text; the repository does not run R. Run them yourself with `install.packages('fitdistrplus')` and `Rscript`. The descriptive scripts produce the summary, standard deviation, quartiles, and histograms (A3); the fit scripts produce the `fitdist` distribution fits and the `gofstat` goodness-of-fit (Kolmogorov-Smirnov, chi-square, Anderson-Darling).
+- **7-day cap, rate limiting, and resumable day-paging.** The OpenSky `/flights/*` endpoints are capped at about 7 days per request and are rate limited, so `collect-historical` pages the range per UTC day, pauses between requests, and backs off on HTTP 429. Each completed day is recorded, so re-running the same range resumes without re-fetching or duplicating already-stored days. Accumulate across multiple runs until `sample-size` reports each variable as sufficient.
+- **Variables without reliable data are declared, not fabricated.** Go-around probability and the partially-inferred aircraft category are declared assumptions, and `taxi_in_s` / `runway_occupancy_*` currently yield zero observations because the ADS-B detector records only a single runway-event instant, not paired enter/exit times. These are flagged as `insuficiente` / gaps in `data_summary.md`; see `docs/pendientes.md`. No real observations are invented for them.
