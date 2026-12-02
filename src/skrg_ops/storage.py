@@ -11,6 +11,8 @@ schema is shaped so the later features fit without migration:
 * ``operations``   - derived departures/arrivals with taxi-out (FEAT-003).
 * ``separations``  - temporal gaps between consecutive operations (FEAT-003).
 * ``delays``       - delay records from the decoupled delay sources (FEAT-004).
+* ``observations`` - per-variable derived randomness samples (FEAT-003).
+* ``sample_size``  - required-vs-collected sample size per variable (FEAT-003).
 
 All inserts use parameterized SQL (no string interpolation), so values such as
 callsigns containing quotes are handled safely.
@@ -23,9 +25,13 @@ import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .historical import HistoricalFlight
 from .opensky import StateVector
+
+if TYPE_CHECKING:
+    from .samples import Observation, SampleSizeReport
 
 __all__ = [
     "Operation",
@@ -162,6 +168,28 @@ CREATE TABLE IF NOT EXISTS delays (
     status TEXT,
     op_type TEXT
 );
+
+CREATE TABLE IF NOT EXISTS observations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    variable TEXT NOT NULL,
+    value REAL,
+    unit TEXT NOT NULL,
+    source TEXT NOT NULL,
+    category TEXT,
+    flight_id TEXT,
+    ts INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS sample_size (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    variable TEXT NOT NULL,
+    n_required INTEGER,
+    n_collected INTEGER,
+    sufficient INTEGER,
+    confidence REAL,
+    error REAL,
+    computed_ts INTEGER
+);
 """
 
 _TABLES = (
@@ -171,6 +199,8 @@ _TABLES = (
     "operations",
     "separations",
     "delays",
+    "observations",
+    "sample_size",
 )
 
 
@@ -384,6 +414,63 @@ class Storage:
             """
             INSERT INTO delays (
                 flight_id, scheduled_ts, actual_ts, delay_minutes, source, status, op_type
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        self.connection.commit()
+        return len(rows)
+
+    def insert_observations(self, observations: Iterable[Observation]) -> int:
+        """Insert per-variable observations; return the row count.
+
+        One row per :class:`~skrg_ops.samples.Observation`. ``value`` may be
+        ``None`` for categorical rows (the label lives in ``category``).
+        """
+        rows = [
+            (
+                o.variable,
+                o.value,
+                o.unit,
+                o.source,
+                o.category,
+                o.flight_id,
+                o.ts,
+            )
+            for o in observations
+        ]
+        self.connection.executemany(
+            """
+            INSERT INTO observations (
+                variable, value, unit, source, category, flight_id, ts
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        self.connection.commit()
+        return len(rows)
+
+    def insert_sample_size(
+        self, reports: Iterable[SampleSizeReport], computed_ts: int
+    ) -> int:
+        """Insert sample-size reports stamped with *computed_ts*; return the count."""
+        rows = [
+            (
+                r.variable,
+                r.n_required,
+                r.n_collected,
+                int(r.sufficient),
+                r.confidence,
+                r.error,
+                computed_ts,
+            )
+            for r in reports
+        ]
+        self.connection.executemany(
+            """
+            INSERT INTO sample_size (
+                variable, n_required, n_collected, sufficient,
+                confidence, error, computed_ts
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             rows,

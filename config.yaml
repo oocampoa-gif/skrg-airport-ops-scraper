@@ -58,3 +58,13 @@ simulation:
     default: 300                # default taxi time assumption (seconds)
     min: 120                    # lower bound for taxi time sensitivity
     max: 600                    # upper bound for taxi time sensitivity
+
+# Sample-size defaults for the pre-sample calculation n = (z * s / E)^2.
+# `confidence` is the two-sided confidence level (0.90 / 0.95 / 0.99 supported).
+# `error` is the absolute margin of error E, in the SAME UNIT as each numeric
+# variable (seconds for the time-based randomness sources). It is a single
+# default applied to every numeric variable. If this whole section is absent,
+# the loader falls back to confidence: 0.95 and error: 10 (seconds).
+sampling:
+  confidence: 0.95              # two-sided confidence level for n
+  error: 10                     # absolute margin of error E (seconds)

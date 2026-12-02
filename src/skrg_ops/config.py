@@ -22,10 +22,16 @@ __all__ = [
     "SeparationConfig",
     "TaxiTimeConfig",
     "SimulationConfig",
+    "SamplingConfig",
     "Config",
     "load_config",
     "parse_config_text",
 ]
+
+# Defaults applied when the optional ``sampling`` section is absent, so existing
+# configs keep loading unchanged.
+_DEFAULT_SAMPLING_CONFIDENCE = 0.95
+_DEFAULT_SAMPLING_ERROR = 10.0
 
 
 @dataclass(frozen=True)
@@ -101,6 +107,20 @@ class SimulationConfig:
 
 
 @dataclass(frozen=True)
+class SamplingConfig:
+    """Sample-size defaults for the pre-sample calculation n = (z * s / E)^2.
+
+    ``confidence`` is the two-sided confidence level; ``error`` is the absolute
+    margin of error E in the unit of each numeric variable (seconds for the
+    time-based randomness sources). Both have documented fallbacks so configs
+    without a ``sampling`` section keep loading.
+    """
+
+    confidence: float = _DEFAULT_SAMPLING_CONFIDENCE
+    error: float = _DEFAULT_SAMPLING_ERROR
+
+
+@dataclass(frozen=True)
 class Config:
     """Top-level configuration for the SKRG ops scraper."""
 
@@ -109,6 +129,7 @@ class Config:
     runway: RunwayConfig
     separation: SeparationConfig
     simulation: SimulationConfig
+    sampling: SamplingConfig = field(default_factory=SamplingConfig)
 
 
 def _yaml_load(text: str) -> Any:
@@ -215,6 +236,27 @@ def _build_simulation(data: dict[str, Any]) -> SimulationConfig:
     return SimulationConfig(num_runways=num_runways, taxi_time_s=taxi_time)
 
 
+def _build_sampling(data: dict[str, Any]) -> SamplingConfig:
+    """Build :class:`SamplingConfig`, defaulting when the section is absent.
+
+    The ``sampling`` section is OPTIONAL. When missing (older configs and the
+    prior test fixtures), the documented defaults
+    (confidence :data:`_DEFAULT_SAMPLING_CONFIDENCE`, error
+    :data:`_DEFAULT_SAMPLING_ERROR`) are used so nothing that already loads
+    breaks.
+    """
+    raw = data.get("sampling")
+    if raw is None:
+        return SamplingConfig()
+    section = _as_mapping(raw, "sampling")
+    confidence = section.get("confidence", _DEFAULT_SAMPLING_CONFIDENCE)
+    error = section.get("error", _DEFAULT_SAMPLING_ERROR)
+    return SamplingConfig(
+        confidence=_as_float(confidence, "sampling.confidence"),
+        error=_as_float(error, "sampling.error"),
+    )
+
+
 def build_config(data: dict[str, Any]) -> Config:
     """Build a :class:`Config` from an already-parsed mapping."""
     return Config(
@@ -223,6 +265,7 @@ def build_config(data: dict[str, Any]) -> Config:
         runway=_build_runway(data),
         separation=_build_separation(data),
         simulation=_build_simulation(data),
+        sampling=_build_sampling(data),
     )
 
 

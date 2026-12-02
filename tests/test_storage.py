@@ -9,6 +9,14 @@ from pathlib import Path
 import pytest
 
 from skrg_ops.opensky import parse_states
+from skrg_ops.samples import (
+    SOURCE_DERIVED_ADSB,
+    SOURCE_HISTORICAL,
+    VAR_INTERARRIVAL,
+    VAR_TAXI_OUT,
+    Observation,
+    SampleSizeReport,
+)
 from skrg_ops.storage import DelayRecord, Operation, Separation, Storage
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "opensky_states_sample.json"
@@ -163,3 +171,56 @@ def test_export_csv_rejects_unknown_table(tmp_path: Path) -> None:
         store.create_schema()
         with pytest.raises(ValueError):
             store.export_csv("not_a_table", tmp_path / "x.csv")
+
+
+def test_observations_and_sample_size_round_trip(tmp_path: Path) -> None:
+    with Storage(tmp_path / "ops.db") as store:
+        store.create_schema()
+
+        inserted = store.insert_observations(
+            [
+                Observation(
+                    variable=VAR_INTERARRIVAL,
+                    value=120.0,
+                    unit="seconds",
+                    source=SOURCE_HISTORICAL,
+                ),
+                Observation(
+                    variable=VAR_TAXI_OUT,
+                    value=None,
+                    unit="category",
+                    source=SOURCE_DERIVED_ADSB,
+                    flight_id="abc123",
+                    category="Large",
+                    ts=1700000000,
+                ),
+            ]
+        )
+        assert inserted == 2
+        assert store.count("observations") == 2
+
+        rows = store.fetch_all("observations")
+        cat_row = next(r for r in rows if r["category"] == "Large")
+        assert cat_row["flight_id"] == "abc123"
+        assert cat_row["value"] is None
+        assert cat_row["ts"] == 1700000000
+
+        n = store.insert_sample_size(
+            [
+                SampleSizeReport(
+                    variable=VAR_INTERARRIVAL,
+                    n_required=139,
+                    n_collected=200,
+                    sufficient=True,
+                    confidence=0.95,
+                    error=10.0,
+                )
+            ],
+            computed_ts=1700000500,
+        )
+        assert n == 1
+        assert store.count("sample_size") == 1
+        row = store.fetch_all("sample_size")[0]
+        assert row["n_required"] == 139
+        assert row["sufficient"] == 1
+        assert row["computed_ts"] == 1700000500

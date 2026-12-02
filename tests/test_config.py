@@ -130,3 +130,23 @@ def test_load_config_from_tmp_path(tmp_path: Path) -> None:
     config = load_config(target)
     assert config.airport.icao == "SKRG"
     assert config.runway.thresholds["19"].lon == -75.4182
+
+
+def test_sampling_defaults_when_section_absent() -> None:
+    # SAMPLE_YAML has no `sampling` section, so the documented defaults apply.
+    config = build_config(_miniyaml.safe_load(SAMPLE_YAML))
+    assert config.sampling.confidence == 0.95
+    assert config.sampling.error == 10.0
+
+
+def test_sampling_section_is_parsed_when_present() -> None:
+    text = SAMPLE_YAML + "sampling:\n  confidence: 0.99\n  error: 5\n"
+    config = parse_config_text(text)
+    assert config.sampling.confidence == 0.99
+    assert config.sampling.error == 5.0
+
+
+def test_committed_config_has_sampling_section() -> None:
+    config = load_config(REPO_ROOT / "config.yaml")
+    assert config.sampling.confidence == 0.95
+    assert config.sampling.error == 10.0

@@ -30,6 +30,7 @@ Each state is a 17-element list. The positional field order (OpenSky schema) is:
     14     squawk
     15     spi
     16     position_source
+    17     category         (OPTIONAL; present only in extended responses)
 """
 
 from __future__ import annotations
@@ -74,6 +75,7 @@ _IDX_GEO_ALTITUDE = 13
 _IDX_SQUAWK = 14
 _IDX_SPI = 15
 _IDX_POSITION_SOURCE = 16
+_IDX_CATEGORY = 17
 
 _DEFAULT_TIMEOUT_S = 15.0
 
@@ -91,6 +93,11 @@ class StateVector:
 
     Fields mirror the OpenSky positional array. Optional fields are ``None``
     when OpenSky reports no value (e.g. an aircraft with no position fix).
+
+    ``category`` is the OpenSky ADS-B emitter category (positional index 17). It
+    is OPTIONAL and append-only: OpenSky includes it only in extended responses,
+    and the common 17-element arrays omit it, so it defaults to ``None`` and
+    does not change how existing 17-field fixtures parse.
     """
 
     icao24: str
@@ -109,6 +116,7 @@ class StateVector:
     squawk: str | None
     spi: bool
     position_source: int | None
+    category: int | None = None
 
 
 def _get(state: list[Any], index: int) -> Any:
@@ -171,6 +179,7 @@ def parse_states(payload: dict[str, Any]) -> list[StateVector]:
                 squawk=_opt_str(_get(raw, _IDX_SQUAWK)),
                 spi=bool(_get(raw, _IDX_SPI)),
                 position_source=_opt_int(_get(raw, _IDX_POSITION_SOURCE)),
+                category=_opt_int(_get(raw, _IDX_CATEGORY)),
             )
         )
     return vectors
